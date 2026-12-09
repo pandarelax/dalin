@@ -74,6 +74,7 @@ Stable codes established here:
 | `repository_ambiguous` | Multiple remotes require explicit selection. |
 | `provider_metadata_changed` | Provider metadata changed during a fetch race. |
 | `fetch_failed` | Fetching PR objects failed. |
+| `provider_incomplete_pagination` | Provider pagination did not advance or terminated early. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -935,6 +936,40 @@ to detect fetch races, and creates or resumes the PR session.
 - `owned_resources` records durable git refs for later GC/reuse.
 - `github.read_file({cwd, oid, path})` exposes full-file source bytes for the
   snapshot viewer.
+
+### 12.2 PR conversation normalization
+
+Established by EFW-016 in `providers/github_conversations.lua`.
+
+`github_conversations.fetch_all(transport, locator, callback)` traverses every
+review-thread page and every nested comment page, deduplicating by GraphQL node
+ID. It returns:
+
+```lua
+{
+  locator,
+  threads = { normalized_threads },
+  activity = { pr_metadata, normalized_reviews... },
+  complete,
+  threads_complete,
+  comments_complete = { [thread_id] = bool },
+  errors = { ... },
+}
+```
+
+Normalized threads preserve path, side (`LEFT`→old, `RIGHT`→new), current and
+original one-based ranges, file subjects with null line fields, and independent
+`resolved`/`outdated` flags. Normalized comments preserve GraphQL node ID,
+REST-compatible ID as a string, raw Markdown body (including suggestion fences),
+author or explicit ghost/unavailable author, original/current commit OIDs,
+diff hunk, positions, availability, and timestamps. This module never writes
+local state.
+
+Pagination is bounded and detects non-advancing cursors. A permission/transport
+failure mid-traversal returns a partial batch with `complete=false`,
+`threads_complete`/`comments_complete` set accurately, and error metadata; it
+never implies unseen comments were deleted. PR metadata and review summaries
+are activity entries, not fabricated line threads.
 
 ## 13. Headless harness
 

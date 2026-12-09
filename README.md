@@ -10,8 +10,8 @@ and checkout-binding layer, the EFW-006 conservative anchor resolver
 EFW-008 command parser/lifecycle, the EFW-009 composer/conversation split, the
 EFW-010 builtin diff/snapshot viewer, EFW-011 buffer overlays/offline refresh,
 EFW-012 panel/explorer/navigation, EFW-013 local command integration
-(the M1 gate), EFW-014 GitHub transport/destination resolution, and EFW-015
-immutable PR snapshots.
+(the M1 gate), EFW-014 GitHub transport/destination resolution, EFW-015
+immutable PR snapshots, and EFW-016 paginated conversation normalization.
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)
