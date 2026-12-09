@@ -1,0 +1,569 @@
+{
+  "schema": 1,
+  "product_spec": "../efiew.md",
+  "target_checkout": "<PLUGIN_ROOT>",
+  "implementation_status": "not_started",
+  "phase_gates": {
+    "M0": "EFW-006",
+    "M1": "EFW-013",
+    "M2": "EFW-018",
+    "M3": "EFW-023",
+    "M4": "EFW-027",
+    "M5": "EFW-033",
+    "M6": "EFW-040"
+  },
+  "tickets": [
+    {
+      "id": "EFW-001",
+      "title": "Bootstrap the plugin checkout, contracts, and headless harness",
+      "phase": "M0",
+      "path": "tickets/EFW-001.md",
+      "depends_on": [],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "needs_assigned_checkout",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-002",
+      "title": "Implement repository discovery and offline Git comparisons",
+      "phase": "M0",
+      "path": "tickets/EFW-002.md",
+      "depends_on": [
+        "EFW-001"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-003",
+      "title": "Implement schema validation, stable IDs, and immutable snapshots",
+      "phase": "M0",
+      "path": "tickets/EFW-003.md",
+      "depends_on": [
+        "EFW-001"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-004",
+      "title": "Implement atomic session transactions and concurrent mutation",
+      "phase": "M0",
+      "path": "tickets/EFW-004.md",
+      "depends_on": [
+        "EFW-001",
+        "EFW-003"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-005",
+      "title": "Implement stable sessions, revisions, and checkout bindings",
+      "phase": "M0",
+      "path": "tickets/EFW-005.md",
+      "depends_on": [
+        "EFW-002",
+        "EFW-003",
+        "EFW-004"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-006",
+      "title": "Implement conservative anchor resolution and pass the foundation gate",
+      "phase": "M0",
+      "path": "tickets/EFW-006.md",
+      "depends_on": [
+        "EFW-003",
+        "EFW-005"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": true
+    },
+    {
+      "id": "EFW-007",
+      "title": "Implement conversation operations and normalized review entries",
+      "phase": "M1",
+      "path": "tickets/EFW-007.md",
+      "depends_on": [
+        "EFW-006"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-008",
+      "title": "Implement activation, command parsing, and owned editor resources",
+      "phase": "M1",
+      "path": "tickets/EFW-008.md",
+      "depends_on": [
+        "EFW-006"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-009",
+      "title": "Build comment composition and the conversation split",
+      "phase": "M1",
+      "path": "tickets/EFW-009.md",
+      "depends_on": [
+        "EFW-007",
+        "EFW-008"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-010",
+      "title": "Build the builtin unified diff and full-file snapshot viewer",
+      "phase": "M1",
+      "path": "tickets/EFW-010.md",
+      "depends_on": [
+        "EFW-006",
+        "EFW-008"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-011",
+      "title": "Track buffer overlays and implement offline refresh",
+      "phase": "M1",
+      "path": "tickets/EFW-011.md",
+      "depends_on": [
+        "EFW-007",
+        "EFW-008"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-012",
+      "title": "Build the action panel, explorer, thread navigation, and signs",
+      "phase": "M1",
+      "path": "tickets/EFW-012.md",
+      "depends_on": [
+        "EFW-007",
+        "EFW-008",
+        "EFW-010",
+        "EFW-011"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-013",
+      "title": "Integrate and verify the complete native local review phase",
+      "phase": "M1",
+      "path": "tickets/EFW-013.md",
+      "depends_on": [
+        "EFW-009",
+        "EFW-010",
+        "EFW-011",
+        "EFW-012"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": true
+    },
+    {
+      "id": "EFW-014",
+      "title": "Implement explicit GitHub transport and repository resolution",
+      "phase": "M2",
+      "path": "tickets/EFW-014.md",
+      "depends_on": [
+        "EFW-013"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-015",
+      "title": "Fetch verified PR revisions and expose immutable PR sources",
+      "phase": "M2",
+      "path": "tickets/EFW-015.md",
+      "depends_on": [
+        "EFW-014"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-016",
+      "title": "Normalize paginated PR conversations and review activity",
+      "phase": "M2",
+      "path": "tickets/EFW-016.md",
+      "depends_on": [
+        "EFW-014"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-017",
+      "title": "Merge remote observations without losing local review intent",
+      "phase": "M2",
+      "path": "tickets/EFW-017.md",
+      "depends_on": [
+        "EFW-015",
+        "EFW-016"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-018",
+      "title": "Integrate read-only GitHub review and pass the PR-reading gate",
+      "phase": "M2",
+      "path": "tickets/EFW-018.md",
+      "depends_on": [
+        "EFW-015",
+        "EFW-017"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": true
+    },
+    {
+      "id": "EFW-019",
+      "title": "Implement agent reports and the reviewer-verification queue",
+      "phase": "M3",
+      "path": "tickets/EFW-019.md",
+      "depends_on": [
+        "EFW-018"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-020",
+      "title": "Implement reviewed fingerprints and invalidation presentation",
+      "phase": "M3",
+      "path": "tickets/EFW-020.md",
+      "depends_on": [
+        "EFW-018"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-021",
+      "title": "Implement versioned JSON and Markdown feedback export",
+      "phase": "M3",
+      "path": "tickets/EFW-021.md",
+      "depends_on": [
+        "EFW-019",
+        "EFW-020"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-022",
+      "title": "Implement the clean-headless review-notes CLI",
+      "phase": "M3",
+      "path": "tickets/EFW-022.md",
+      "depends_on": [
+        "EFW-019",
+        "EFW-021"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-023",
+      "title": "Prove the complete human\u2013agent review round",
+      "phase": "M3",
+      "path": "tickets/EFW-023.md",
+      "depends_on": [
+        "EFW-019",
+        "EFW-020",
+        "EFW-021",
+        "EFW-022"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": true
+    },
+    {
+      "id": "EFW-024",
+      "title": "Implement structured suggestions, replacement composition, and parsing",
+      "phase": "M4",
+      "path": "tickets/EFW-024.md",
+      "depends_on": [
+        "EFW-023"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-025",
+      "title": "Implement guarded suggestion apply and recoverable receipts",
+      "phase": "M4",
+      "path": "tickets/EFW-025.md",
+      "depends_on": [
+        "EFW-024"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-026",
+      "title": "Implement owned temporary PR worktrees and safe retention",
+      "phase": "M4",
+      "path": "tickets/EFW-026.md",
+      "depends_on": [
+        "EFW-023"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-027",
+      "title": "Integrate suggestions and editable PR review",
+      "phase": "M4",
+      "path": "tickets/EFW-027.md",
+      "depends_on": [
+        "EFW-025",
+        "EFW-026"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": true
+    },
+    {
+      "id": "EFW-028",
+      "title": "Build GitHub eligibility checks and immutable publication plans",
+      "phase": "M5",
+      "path": "tickets/EFW-028.md",
+      "depends_on": [
+        "EFW-027"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-029",
+      "title": "Implement publication journals and uncertain-outcome recovery",
+      "phase": "M5",
+      "path": "tickets/EFW-029.md",
+      "depends_on": [
+        "EFW-027"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-030",
+      "title": "Implement provider write operations behind the publication journal",
+      "phase": "M5",
+      "path": "tickets/EFW-030.md",
+      "depends_on": [
+        "EFW-028",
+        "EFW-029"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-031",
+      "title": "Build publication selection, preview, and explicit submission",
+      "phase": "M5",
+      "path": "tickets/EFW-031.md",
+      "depends_on": [
+        "EFW-028",
+        "EFW-029",
+        "EFW-030"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-032",
+      "title": "Implement tracked pending reviews and deferred operations",
+      "phase": "M5",
+      "path": "tickets/EFW-032.md",
+      "depends_on": [
+        "EFW-031"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-033",
+      "title": "Pass the end-to-end publication and recovery gate",
+      "phase": "M5",
+      "path": "tickets/EFW-033.md",
+      "depends_on": [
+        "EFW-028",
+        "EFW-029",
+        "EFW-030",
+        "EFW-031",
+        "EFW-032"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": true
+    },
+    {
+      "id": "EFW-034",
+      "title": "Implement portable session bundles and validated restoration",
+      "phase": "M6",
+      "path": "tickets/EFW-034.md",
+      "depends_on": [
+        "EFW-033"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-035",
+      "title": "Implement explicit clear, GC, and owned-resource maintenance",
+      "phase": "M6",
+      "path": "tickets/EFW-035.md",
+      "depends_on": [
+        "EFW-033",
+        "EFW-034"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-036",
+      "title": "Harden migrations, offline health, limits, and cancellation",
+      "phase": "M6",
+      "path": "tickets/EFW-036.md",
+      "depends_on": [
+        "EFW-035"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-037",
+      "title": "Implement explicit PR creation from an already pushed branch",
+      "phase": "M6",
+      "path": "tickets/EFW-037.md",
+      "depends_on": [
+        "EFW-033"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-038",
+      "title": "Implement opt-in previews and complete presentation toggles",
+      "phase": "M6",
+      "path": "tickets/EFW-038.md",
+      "depends_on": [
+        "EFW-033"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-039",
+      "title": "Implement the optional Snacks picker adapter with native fallback",
+      "phase": "M6",
+      "path": "tickets/EFW-039.md",
+      "depends_on": [
+        "EFW-033"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": false
+    },
+    {
+      "id": "EFW-040",
+      "title": "Finish documentation and pass the v1 release gate",
+      "phase": "M6",
+      "path": "tickets/EFW-040.md",
+      "depends_on": [
+        "EFW-034",
+        "EFW-035",
+        "EFW-036",
+        "EFW-037",
+        "EFW-038",
+        "EFW-039"
+      ],
+      "specification_status": "ready",
+      "implementation_status": "not_started",
+      "execution_readiness": "waiting_for_dependencies",
+      "integration_gate": true
+    }
+  ]
+}

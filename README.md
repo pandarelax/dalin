@@ -1,0 +1,33 @@
+# efiew.nvim
+
+Native code review and conversations for Neovim. The plugin is under active
+implementation; this checkout currently contains the EFW-001 bootstrap
+(entry points, shared contracts, and the headless test harness).
+
+- Product specification: [docs/design/efiew.md](docs/design/efiew.md)
+- Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)
+- Shared contracts: [docs/contracts.md](docs/contracts.md)
+
+## Requirements
+
+- Neovim 0.12+
+- Git (tests and later Git integration)
+- Lua only; no plugin manager or third-party runtime dependency
+
+## Development
+
+```bash
+nvim --clean --headless -l tests/run.lua --ticket EFW-001
+nvim --clean --headless -l tests/run.lua --phase M0
+nvim --clean --headless -l tests/run.lua --all
+nvim --clean --headless -l tests/run.lua --list
+```
+
+Manual bootstrap check:
+
+```bash
+nvim --clean -u tests/manual/init.lua
+```
+
+Feature commands are registered but intentionally return `not_implemented`
+until their owning tickets land.
