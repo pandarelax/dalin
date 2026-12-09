@@ -1,0 +1,55 @@
+# Lean-patch regression matrix (LP-00)
+
+Recorded at LP-00. This is a working ledger, not a claim that the fixes exist.
+`tests/regressions/lean_probe.lua` reproduces the executable red rows. Rows not
+yet executable are recorded from current code paths and must gain a real
+command/composer/CLI/mapping probe with their owning patch. Do not convert these
+into skips or expected-failure labels in the normal suite.
+
+| # | Scenario | Expected | LP-00 observed / probe | Owner |
+| ---: | --- | --- | --- | --- |
+| 1 | Suggest, edit composer, save | Capture original buffer/range before composing; persist exactly one suggestion against the source. | **RED:** `LP-01 suggestion composer` → `not persisted` (save path still reads the active composer/source mismatch). | LP-01, LP-02 |
+| 2 | Start panel `c`/`d`, diff `c`/visual comment, thread apply | Real handlers/actions operate on the intended source without caller-injected callbacks. | **Code-inspected:** `local.start` opens the panel with `handlers = {}`; several "not wired yet" paths remain. Probe lands with LP-07. | LP-01, LP-07 |
+| 3 | Comment on unchanged/unsaved code, restart, change/delete file, bundle/restore | Referenced original bytes are stored and survive restart/file changes; bundle restores them. | **RED:** `LP-02 unstored unchanged anchor` → `missing_object`. | LP-02 |
+| 4 | Insert above a comment, refresh/navigate; delete/repeat text | Mapped current line is updated; ambiguity becomes uncertain; original line stays historical. | **Code-inspected:** refresh/import paths are not one coordinator and anchor resolution can retain stale `exact` state. Probe lands with LP-03. | LP-03 |
+| 5 | Select another session/repository/PR while UI active | Store, binding, actor, source, and lifecycle all refer to the selected context. | **Code-inspected:** lifecycle activation is separate from session selection; command paths re-discover inconsistently. Probe lands with LP-01/LP-07. | LP-01, LP-07 |
+| 6 | `review-notes show --session <id> --id <thread>` from repo | Discover the store from the repository when `--session` is supplied. | **RED:** `LP-01 CLI explicit session discovery` → `invalid_config`. | LP-01 |
+| 7 | `Review pr`, `import`, `pr --cached`, `diff`, `pr --worktree` | Commands share context; `pr` selects/activates; import gets repository/session; cached/diff/worktree honor explicit source. | **RED:** `LP-01 import context discovery` → `invalid_request`. PR activation/flag probes land with LP-01/LP-05. | LP-01, LP-05 |
+| 8 | Recorded `gh api graphql` argv/body | Required variables are typed variables or JSON stdin, never a string variable named `variables`. | **RED:** `LP-05 GraphQL variables` → `variables=<encoded string>`. | LP-05 |
+| 9 | Documented review-create response without `data.comments` | Bind via the documented review response + comment listing, not a fake-only `comments` field. | **RED:** `LP-05 review-create binding` → `missing_response_binding`. | LP-05 |
+| 10 | Pending-comment append, submit/reuse, review with zero inline comments | Use supported pending-comment operations; send selected event/summary; preserve deferred independent actions. | **Code-inspected:** current pending path posts to a listing-style endpoint and executes immediate/pending through duplicated machinery. Probe lands with LP-05/LP-06. | LP-05, LP-06 |
+| 11 | Remote success with lost response or failed local ack; edit during request | Keep uncertainty/remote identity and sent-body evidence; never acknowledge newer text or blindly retry. | **Code-inspected/partially covered:** journal uncertainty exists, but acknowledgement uses current text at apply time and retry guards are incomplete. Probe lands with LP-06. | LP-06 |
+| 12 | Custom actor/storage config, invalid/irrelevant flags, newer schema | Honor configured defaults, reject invalid inputs, keep newer schema read-only. | Existing config/schema tests pass; command-specific ignored-flag probes land with LP-01/LP-04. | LP-01, LP-04 |
+| 13 | Concurrent editor/CLI writes; short write/flush/rename/lock failure | Complete atomic state; short writes consume the remaining suffix; one client cannot overwrite/release another's lock. | **Code-inspected:** four byte-I/O implementations and retry/offset behavior are inconsistent. Probe lands with LP-02/LP-04. | LP-02, LP-04 |
+| 14 | Fresh-process setup; dirty close/disable; branch/PR-head changes | No eager namespaces/windows/jobs; preserve dirty source/composer/worktree edits and ownership rules. | Existing EFW-001/EFW-026 tests cover the green baseline; fresh-process command probes remain for LP-07. | LP-07 |
+| 15 | GC/clear/restore with live history, unknown/corrupt sessions, dirty worktrees | Preserve referenced evidence/resources; explain refusals; dry-run mutates nothing. | Existing EFW-034/EFW-035 tests pass; unknown/corrupt concurrent probes land with LP-02/LP-08. | LP-02, LP-08 |
+| 16 | Native picker/Snacks formatter; comments-only virtual preview | Preserve current output and builtin fallback without optional dependencies. | **GREEN baseline:** EFW-038/EFW-039 pass (comments-only preview, Snacks highlight chunks, native fallback). Keep as regression requirement. | LP-07, LP-08 |
+
+## Reproduce red rows
+
+```bash
+nvim --clean --headless -l tests/regressions/lean_probe.lua
+```
+
+Recorded LP-00 output:
+
+```text
+LP-05 GraphQL variables: expected typed variables or JSON stdin; observed variables=<encoded string>
+LP-05 review-create binding: expected acknowledged/bound comment identity; observed missing_response_binding
+LP-01 CLI explicit session discovery: expected discover store from repo; observed invalid_config
+LP-01 suggestion composer: expected one persisted suggestion; observed not persisted
+LP-01 import context discovery: expected discover repository/session; observed invalid_request
+LP-02 unstored unchanged anchor: expected bundle contains referenced object; observed missing_object
+```
+
+## Fix-and-promote rule
+
+Each row's owning patch must:
+
+1. Add a real failing test at the same boundary as the observed failure.
+2. Fix the production path and delete the superseded path in the same patch.
+3. Move the scenario into the normal behavior suite with a stable tag; the
+   standalone probe may remain as a fresh-process smoke, but it is not the
+   completion evidence.
+4. Never mark the row skipped, expected-failure, or "verified by docs/fake only"
+   when the required boundary is a real command/composer/CLI/mapping.
