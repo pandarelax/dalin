@@ -1165,7 +1165,30 @@ The gate scenario:
 
 This is the M3 gate. Automated fake-agent evidence is executable; no real model
 or paid service is involved. Manual native-UI visual verification remains a
-recorded release activity.
+recorded activity.
+
+### 12.10 Structured suggestions
+
+Established by EFW-024 in `lua/review/suggestion.lua`.
+
+`suggestion.capture({root|buffer, path, start_line, end_line, replacement_lines,
+side?})` captures immutable suggestion evidence: original snapshot ID, one-based
+range, exact original lines, original hash, replacement lines, availability, and
+path. Only `content`-side ranges are accepted; old/new/partial-column cases are
+rejected explicitly.
+
+`suggestion.preview` and `suggestion.open_preview` show original/replacement
+lines in a read-only preview without modifying source buffers. `suggestion.encode`
+produces GitHub-style `suggestion` fences; `{}` is deletion and `{""}` is one
+blank line. Suggestions authored in replies use the same payload validation.
+
+`suggestion.parse_markdown` conservatively finds suggestion fences, preserves the
+raw comment, handles longer fences/nested backticks, and returns malformed or
+missing fences as non-executable. `suggestion.from_remote(comment,
+original_bytes?)` is executable only for content-side suggestions whose original
+bytes are supplied and hashed; otherwise raw Markdown remains readable but can
+never become an executable replacement. Export already carries the shared
+payload (original/replacement lines, original hash/snapshot, fences).
 
 ## 13. Headless harness
 
