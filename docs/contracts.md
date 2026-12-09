@@ -76,6 +76,8 @@ Stable codes established here:
 | `fetch_failed` | Fetching PR objects failed. |
 | `provider_incomplete_pagination` | Provider pagination did not advance or terminated early. |
 | `cache_missing` | Cached/offline PR operation has no existing session data. |
+| `invalid_report_revision` | Agent report references an unknown revision. |
+| `unsaved_overlay` | Agent tried to certify unsaved buffer-only evidence. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -1035,6 +1037,33 @@ worktree, and untracked files are unchanged by PR open/import.
 M2 validates this slice with a fake provider plus local disposable remotes. It
 does not claim current production GitHub endpoint behavior or enable
 publication/PR creation.
+
+### 12.5 Agent reports and verification queues
+
+Established by EFW-019 in `thread.lua`/`api.lua`.
+
+`api.report(request, callback)` persists attributed agent reports with state
+`addressed`, `needs_clarification`, or `declined`, an existing inspected
+revision ID, explanation, resulting saved-content hashes, actor, and timestamp.
+It never changes reviewer resolution or performs a remote mutation.
+
+- A report against the current revision is applicable/verified; against an
+  older revision it remains historical (`historical=true`,
+  `applicable_to_current=false`) and cannot certify later code.
+- Unknown inspected revisions return `invalid_report_revision`.
+- Supplying current saved hashes that differ from claimed result hashes returns
+  `source_modified`.
+- Addressed reports on `buffer_only` overlays return `unsaved_overlay`;
+  clarification/declined reports remain possible.
+- Repeated request IDs deduplicate reports internally.
+
+Normalized entries expose all reports plus a dynamic `disposition` from the
+latest report applicable to the current revision, `historical_report_count`,
+and report `verified`/`applicable_to_current` flags. Explorer queues use:
+needs action for unresolved threads without an applicable addressed report;
+awaiting verification for unresolved addressed threads; resolved independently.
+Reports coexist with remote resolved/outdated state and are preserved across
+edits, imports, and reopening.
 
 ## 13. Headless harness
 

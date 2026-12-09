@@ -49,9 +49,17 @@ local function normalize_comment(comment)
   })
 end
 
-local function latest_report(thread)
+local function latest_report(thread, document)
   local reports = thread.addressed_reports or {}
-  return reports[#reports]
+  for index = #reports, 1, -1 do
+    local report = reports[index]
+    if report.applicable_to_current ~= false
+      and report.inspected_revision_id == document.current_revision_id
+    then
+      return report
+    end
+  end
+  return nil
 end
 
 local function entry_for(document, thread)
@@ -62,8 +70,19 @@ local function entry_for(document, thread)
     comments[#comments + 1] = normalize_comment(comment)
   end
 
-  local report = latest_report(thread)
+  local report = latest_report(thread, document)
   local disposition = report and report.state or nil
+  local reports = {}
+  local historical_count = 0
+  for _, item in ipairs(thread.addressed_reports or {}) do
+    reports[#reports + 1] = vim.deepcopy(item)
+    if item.historical
+      or item.applicable_to_current == false
+      or item.inspected_revision_id ~= document.current_revision_id
+    then
+      historical_count = historical_count + 1
+    end
+  end
   local deleted = thread.deleted_at ~= nil
   local confident = current.state == "exact" or current.state == "mapped"
   local has_draft = false
@@ -102,7 +121,7 @@ local function entry_for(document, thread)
       confident and DISABLED.suggestion_application_not_implemented
         or DISABLED.anchor_not_confident
     ),
-    action("report", false, DISABLED.agent_reports_not_implemented),
+    action("report", false, "agent_cli_only"),
   }
 
   return vim.deepcopy({
@@ -129,6 +148,8 @@ local function entry_for(document, thread)
     has_draft = has_draft,
     disposition = disposition,
     addressed = disposition,
+    reports = reports,
+    historical_report_count = historical_count,
     deleted = deleted,
     deleted_at = thread.deleted_at,
     remote = thread.remote,
@@ -339,6 +360,10 @@ function M.undo(request, callback)
   return run_mutation(request, thread_ops.undo_to_document, callback)
 end
 
+function M.report(request, callback)
+  return run_mutation(request, thread_ops.report_to_document, callback)
+end
+
 local function unavailable(feature, ticket)
   return contracts.not_implemented(feature, ticket)
 end
@@ -349,10 +374,6 @@ end
 
 function M.hunks()
   return unavailable("hunks", "EFW-010")
-end
-
-function M.report()
-  return unavailable("report", "EFW-019")
 end
 
 function M.apply_suggestion()

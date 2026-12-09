@@ -291,4 +291,61 @@ function M.undo_to_document(document, request)
   })
 end
 
+function M.report_to_document(document, request)
+  local thread, thread_error = require_thread(document, request.thread_id)
+  if not thread then
+    return thread_error
+  end
+  local revision_exists = false
+  for _, revision in ipairs(document.revisions or {}) do
+    if revision.id == request.inspected_revision_id then
+      revision_exists = true
+      break
+    end
+  end
+  if not revision_exists then
+    return contracts.err("invalid_report_revision", "report references an unknown revision", {
+      revision = request.inspected_revision_id,
+    })
+  end
+  if thread.anchor.original.availability == "buffer_only" and request.state == "addressed" then
+    return contracts.err("unsaved_overlay", "agent cannot verify an unsaved buffer overlay", {
+      thread = thread.id,
+    })
+  end
+  if type(request.current_hashes) == "table" then
+    for path, hash in pairs(request.resulting_hashes or {}) do
+      if request.current_hashes[path] ~= nil and request.current_hashes[path] ~= hash then
+        return contracts.err("source_modified", "saved result hash changed since inspection", {
+          path = path,
+          expected = hash,
+          actual = request.current_hashes[path],
+        })
+      end
+    end
+  end
+
+  local report = schema.new_report({
+    actor = request.actor,
+    state = request.state,
+    body = request.body or "",
+    inspected_revision_id = request.inspected_revision_id,
+    resulting_hashes = request.resulting_hashes or {},
+    created_at = request.created_at,
+  })
+  if not report.ok then
+    return report
+  end
+  local applicable = request.inspected_revision_id == document.current_revision_id
+  report.value.applicable_to_current = applicable
+  report.value.historical = not applicable
+  report.value.verified = applicable and thread.anchor.original.availability ~= "buffer_only"
+  thread.addressed_reports[#thread.addressed_reports + 1] = report.value
+  thread.updated_at = schema.now()
+  return contracts.ok({
+    document = document,
+    value = { thread_id = thread.id, report_id = report.value.id },
+  })
+end
+
 return M
