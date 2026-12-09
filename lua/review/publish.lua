@@ -485,6 +485,7 @@ function M.preview(opts, callback)
       plan = base.value,
       summary_plan = summary.ok and summary.value or nil,
       summary_error = summary.ok and nil or summary.error,
+      context = context,
     }))
   end
   if opts.context then
@@ -632,6 +633,8 @@ local function attempt_state(attempt)
   local acknowledged = 0
   local uncertain = 0
   local failed = 0
+  local pending = 0
+  local deferred = 0
   for _, operation in ipairs(attempt.operations or {}) do
     if operation.state == "acknowledged" then
       acknowledged = acknowledged + 1
@@ -639,7 +642,21 @@ local function attempt_state(attempt)
       uncertain = uncertain + 1
     elseif operation.state == "failed" then
       failed = failed + 1
+    elseif operation.state == "pending" then
+      pending = pending + 1
     end
+    if operation.deferred == true then
+      deferred = deferred + 1
+    end
+  end
+  if attempt.mode == "pending" and attempt.submitted ~= true then
+    if uncertain > 0 then
+      return "uncertain"
+    end
+    if failed > 0 then
+      return "failed"
+    end
+    return "pending"
   end
   if acknowledged == #attempt.operations then
     return "acknowledged"
@@ -650,8 +667,11 @@ local function attempt_state(attempt)
   if acknowledged + failed == #attempt.operations and failed > 0 then
     return "failed"
   end
-  if acknowledged > 0 or failed > 0 then
+  if acknowledged > 0 or failed > 0 or pending > 0 then
     return "in_flight"
+  end
+  if deferred > 0 then
+    return "pending"
   end
   return "planned"
 end
@@ -674,14 +694,24 @@ function M.begin_attempt(plan, opts, callback)
     request_id = opts.request_id or ids.new("o"),
     expected_generation = opts.expected_generation,
     mutate = function(document)
+      local deferred_ids = {}
+      for _, id in ipairs(opts.deferred_operation_ids or {}) do
+        deferred_ids[id] = true
+      end
       local attempt = {
         id = ids.new("p"),
-        state = "planned",
+        state = opts.mode == "pending" and "pending" or "planned",
+        mode = opts.mode or "immediate",
+        submitted = opts.mode ~= "pending",
         plan_id = plan.id,
         target_revision_id = document.current_revision_id,
         head_oid = plan.revision and plan.revision.head_oid,
         base_oid = plan.revision and plan.revision.base_oid,
         event = plan.event,
+        intended_event = opts.intended_event or plan.event,
+        review_body = opts.review_body,
+        pending_review = vim.deepcopy(opts.pending_review),
+        selection = vim.deepcopy(plan.selection),
         payload_hash = plan.payload_hash,
         created_at = schema.now(),
         updated_at = schema.now(),
@@ -698,6 +728,7 @@ function M.begin_attempt(plan, opts, callback)
           payload = operation.payload,
           thread_id = operation.thread_id,
           comment_id = operation.comment_id,
+          deferred = deferred_ids[operation.id] == true or nil,
         }
       end
       document.publication_attempts = document.publication_attempts or {}
@@ -1051,8 +1082,9 @@ function M.apply_acknowledgements(opts, callback)
         return contracts.err("attempt_not_found", "publication attempt does not exist")
       end
       local bound = {}
+      local pending = attempt.mode == "pending" and attempt.submitted ~= true
       for _, operation in ipairs(attempt.operations or {}) do
-        if operation.state == "acknowledged" and operation.remote then
+        if operation.state == "acknowledged" and operation.remote and not pending then
           local thread = operation.thread_id and require("review.thread").find_thread(document, operation.thread_id)
           local comment = nil
           if operation.comment_id then
@@ -1421,6 +1453,492 @@ local function resolve_context(opts, callback)
     "publication requires provider context or transport/locator"
   ))
   return nil
+end
+
+local function flatten_reviews(data)
+  local list = {}
+  if type(data) ~= "table" then
+    return list
+  end
+  if data[1] ~= nil and type(data[1]) == "table" and data[1].state == nil then
+    for _, page in ipairs(data) do
+      for _, review in ipairs(page) do
+        list[#list + 1] = review
+      end
+    end
+  else
+    list = data
+  end
+  return list
+end
+
+function M.list_pending_reviews(opts, callback)
+  opts = opts or {}
+  local locator = opts.locator or (opts.plan and opts.plan.destination)
+  if opts.transport == nil or locator == nil then
+    callback(contracts.err("invalid_request", "pending review discovery requires transport and locator"))
+    return nil
+  end
+  local function read_reviews(account)
+    return opts.transport.rest_get(
+      ("/repos/%s/%s/pulls/%d/reviews?per_page=100"):format(
+        locator.owner,
+        locator.repo,
+        locator.number
+      ),
+      { hostname = locator.hostname, paginate = true },
+      function(result)
+        if not result.ok then
+          callback(result)
+          return
+        end
+        local reviews = {}
+        for _, review in ipairs(flatten_reviews(result.value.data)) do
+          local state = tostring(review.state or ""):upper()
+          local user = review.user and review.user.login
+          if state == "PENDING" and (account == nil or user == account) then
+            reviews[#reviews + 1] = {
+              id = schema.remote_id(review.id).value or tostring(review.id),
+              node_id = review.node_id,
+              state = state,
+              body = review.body,
+              commit_id = review.commit_id,
+              user = user,
+              url = review.html_url,
+            }
+          end
+        end
+        callback(contracts.ok({ reviews = reviews, account = account }))
+      end
+    )
+  end
+  if opts.account ~= nil then
+    return read_reviews(opts.account)
+  end
+  return opts.transport.rest_get("/user", { hostname = locator.hostname }, function(user)
+    local account = user.ok and user.value.data and user.value.data.login or nil
+    read_reviews(account)
+  end)
+end
+
+local function acknowledge_pending_batch(base, send, bindings, review_id, done)
+  local by_operation = {}
+  for _, binding in ipairs(bindings or {}) do
+    by_operation[binding.operation_id] = binding
+  end
+  local index = 1
+  local function step()
+    if index > #send then
+      done()
+      return
+    end
+    local operation = send[index]
+    index = index + 1
+    local binding = by_operation[operation.id]
+    if binding == nil or binding.acknowledged ~= true or binding.remote == nil then
+      M.mark_uncertain(vim.tbl_extend("force", {}, base, {
+        operation_id = operation.id,
+        error = {
+          code = "provider_invalid_response",
+          message = binding and binding.reason or "missing pending review response binding",
+        },
+      }), function()
+        step()
+      end)
+      return
+    end
+    local remote = vim.deepcopy(binding.remote)
+    remote.pending_review_id = tostring(review_id)
+    M.acknowledge(vim.tbl_extend("force", {}, base, {
+      operation_id = operation.id,
+      remote = remote,
+      body_hash = hash(operation.payload),
+    }), function()
+      step()
+    end)
+  end
+  step()
+end
+
+function M.create_pending(opts, callback)
+  opts = opts or {}
+  local plan = opts.plan
+  if type(plan) ~= "table" or type(plan.operations) ~= "table" then
+    callback(contracts.err("invalid_request", "pending publication requires a plan"))
+    return nil
+  end
+  return resolve_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local context_value = vim.deepcopy(context.value)
+    context_value.authorized = true
+    context_value.pending = true
+    context_value.event = plan.event or context_value.event
+    context_value.review_body = opts.review_body
+    local revalidated = M.revalidate({
+      plan = plan,
+      selection = opts.selection,
+      context = context_value,
+      session_id = opts.session_id or plan.session_id,
+      storage_root = opts.storage_root,
+      repository = opts.repository,
+      event = opts.event,
+    })
+    if not revalidated.ok then
+      callback(revalidated)
+      return
+    end
+    if opts.transport == nil then
+      callback(contracts.err("invalid_request", "pending publication requires an explicit transport"))
+      return nil
+    end
+    local selected = revalidated.value.operations
+    local batch = {}
+    local deferred = {}
+    local deferred_ids = {}
+    for _, operation in ipairs(selected) do
+      if operation.kind == "inline_comment" then
+        batch[#batch + 1] = operation
+      else
+        deferred[#deferred + 1] = operation
+        deferred_ids[#deferred_ids + 1] = operation.id
+      end
+    end
+    local locator = opts.locator or plan.destination
+
+    local function begin(pending_review)
+      local attempt_plan = vim.deepcopy(plan)
+      attempt_plan.operations = selected
+      M.begin_attempt(attempt_plan, {
+        session_id = opts.session_id or plan.session_id,
+        storage_root = opts.storage_root,
+        repository = opts.repository,
+        request_id = opts.request_id,
+        mode = "pending",
+        intended_event = plan.event,
+        review_body = opts.review_body,
+        pending_review = pending_review,
+        selection = plan.selection,
+        deferred_operation_ids = deferred_ids,
+      }, function(began)
+        if not began.ok then
+          callback(began)
+          return
+        end
+        local attempt = began.value.attempt
+        local base = {
+          session_id = opts.session_id or plan.session_id,
+          storage_root = opts.storage_root,
+          repository = opts.repository,
+          attempt_id = attempt.id,
+        }
+        local function remember(review, next)
+          if review == nil then
+            next()
+            return
+          end
+          store.transaction({
+            storage_root = opts.storage_root,
+            session_id = opts.session_id or plan.session_id,
+            mutate = function(document)
+              local latest = find_attempt(document, attempt.id)
+              if latest == nil then
+                return contracts.err("attempt_not_found", "publication attempt does not exist")
+              end
+              latest.pending_review = vim.deepcopy(review)
+              latest.updated_at = schema.now()
+              latest.state = attempt_state(latest)
+              return contracts.ok({ document = document, value = { attempt = latest } })
+            end,
+          }, function(result)
+            if not result.ok then
+              callback(result)
+              return
+            end
+            next()
+          end)
+        end
+        local function finish(batch_ops)
+          local function done(claimed)
+            M.apply_acknowledgements(base, function()
+              M.get_attempt(base, function(latest)
+                if not latest.ok then
+                  callback(latest)
+                  return
+                end
+                callback(contracts.ok({
+                  pending = true,
+                  attempt = latest.value,
+                  pending_review = latest.value.pending_review or pending_review,
+                  deferred = deferred,
+                  batch = claimed or {},
+                }))
+              end)
+            end)
+          end
+          local function send_claimed(send)
+            if pending_review ~= nil then
+              local review_id = pending_review.id or pending_review.rest_id or pending_review.review_id
+              if #send == 0 then
+                done(send)
+                return
+              end
+              return require("review.providers.github_write").send_pending_comments(
+                send,
+                review_id,
+                context_value,
+                opts.transport,
+                function(result)
+                  if not result.ok then
+                    callback(result)
+                    return
+                  end
+                  acknowledge_pending_batch(base, send, result.value.bindings, review_id, function()
+                    done(send)
+                  end)
+                end
+              )
+            end
+            return require("review.providers.github_write").send_batch(
+              send,
+              context_value,
+              opts.transport,
+              function(result)
+                if not result.ok then
+                  callback(result)
+                  return
+                end
+                local review = result.value.review or {}
+                remember(review, function()
+                  acknowledge_pending_batch(
+                    base,
+                    send,
+                    result.value.bindings,
+                    review.rest_id,
+                    function()
+                      done(send)
+                    end
+                  )
+                end)
+              end
+            )
+          end
+          local claimed = {}
+          local index = 1
+          local function claim_next()
+            if index > #batch_ops then
+              send_claimed(claimed)
+              return
+            end
+            local operation = batch_ops[index]
+            index = index + 1
+            M.claim_operation(vim.tbl_extend("force", {}, base, {
+              operation_id = operation.id,
+            }), function(result)
+              if not result.ok then
+                callback(result)
+                return
+              end
+              if result.value.value.send then
+                claimed[#claimed + 1] = operation
+              end
+              claim_next()
+            end)
+          end
+          claim_next()
+        end
+        if #batch == 0 and pending_review ~= nil then
+          finish({})
+          return
+        end
+        finish(batch)
+      end)
+    end
+
+    local reuse = opts.reuse_review
+    if reuse == nil and opts.reuse_review_id ~= nil then
+      reuse = { id = opts.reuse_review_id }
+    end
+    if reuse ~= nil then
+      begin(reuse)
+      return
+    end
+    if opts.create_new == true then
+      begin(nil)
+      return
+    end
+    M.list_pending_reviews({
+      transport = opts.transport,
+      locator = locator,
+      account = context_value.account,
+    }, function(listed)
+      if not listed.ok then
+        callback(listed)
+        return
+      end
+      if #listed.value.reviews > 0 then
+        callback(contracts.err(
+          "pending_review_exists",
+          "an existing pending review must be explicitly reused or a new one explicitly requested",
+          { reviews = listed.value.reviews, account = listed.value.account }
+        ))
+        return
+      end
+      begin(nil)
+    end)
+  end)
+end
+
+function M.submit_pending(opts, callback)
+  opts = opts or {}
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  local session_id = opts.session_id or opts.session
+  local loaded = store.read_session({ storage_root = root.value, session_id = session_id })
+  if not loaded.ok then
+    callback(loaded)
+    return nil
+  end
+  opts.session_id = session_id
+  local attempt = find_attempt(loaded.value, opts.attempt_id)
+  if not attempt then
+    callback(contracts.err("attempt_not_found", "publication attempt does not exist"))
+    return nil
+  end
+  if attempt.mode ~= "pending" then
+    callback(contracts.err("invalid_state", "attempt is not a pending review plan", {
+      attempt_id = attempt.id,
+    }))
+    return nil
+  end
+  if attempt.submitted == true then
+    callback(contracts.err("invalid_state", "pending review attempt was already submitted", {
+      attempt_id = attempt.id,
+    }))
+    return nil
+  end
+  return resolve_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local context_value = vim.deepcopy(context.value)
+    context_value.authorized = true
+    context_value.event = opts.event or attempt.intended_event or attempt.event or "COMMENT"
+    context_value.review_body = attempt.review_body
+    local revision_plan = {
+      revision = { head_oid = attempt.head_oid, base_oid = attempt.base_oid },
+    }
+    local fresh = M.validate_plan(revision_plan, context_value)
+    if not fresh.ok then
+      callback(fresh)
+      return
+    end
+    local scope = attempt.selection or {}
+    local rebuilt = M.build_plan({
+      session_id = session_id,
+      storage_root = root.value,
+      repository = opts.repository,
+      context = context_value,
+      selected_thread_ids = scope.thread_ids or {},
+      selected_comment_ids = scope.comment_ids or {},
+      include_summary = scope.include_summary == true,
+      all_candidates = scope.all_candidates == true,
+      event = attempt.intended_event or attempt.event,
+    })
+    if not rebuilt.ok then
+      callback(rebuilt)
+      return
+    end
+    local fresh_by_key = {}
+    for _, operation in ipairs(rebuilt.value.operations or {}) do
+      fresh_by_key[M.operation_key(operation)] = operation
+    end
+    for _, operation in ipairs(attempt.operations or {}) do
+      local current = fresh_by_key[M.operation_key(operation)]
+      if current == nil then
+        callback(contracts.err("plan_stale", "pending feedback no longer exists in the current plan", {
+          reason = "operation_missing",
+          operation_id = operation.id,
+        }))
+        return
+      end
+      if current.payload_hash ~= operation.payload_hash then
+        callback(contracts.err("plan_stale", "pending feedback changed after the plan was prepared", {
+          reason = "payload_changed",
+          operation_id = operation.id,
+          planned_hash = operation.payload_hash,
+          current_hash = current.payload_hash,
+        }))
+        return
+      end
+    end
+    local pending_review = attempt.pending_review or {}
+    local review_id = pending_review.id or pending_review.rest_id or pending_review.review_id
+      or opts.review_id
+    if review_id == nil then
+      callback(contracts.err("invalid_state", "pending attempt has no tracked review ID", {
+        attempt_id = attempt.id,
+      }))
+      return
+    end
+    if opts.transport == nil then
+      callback(contracts.err("invalid_request", "pending submission requires an explicit transport"))
+      return nil
+    end
+    return require("review.providers.github_write").submit_review(
+      review_id,
+      context_value,
+      opts.transport,
+      function(submitted_review)
+        if not submitted_review.ok then
+          callback(submitted_review)
+          return
+        end
+        local transaction = store.transaction({
+          storage_root = root.value,
+          session_id = session_id,
+          request_id = opts.request_id,
+          mutate = function(document)
+            local latest = find_attempt(document, attempt.id)
+            if not latest then
+              return contracts.err("attempt_not_found", "publication attempt does not exist")
+            end
+            latest.submitted = true
+            latest.submitted_at = schema.now()
+            latest.submission_review = vim.deepcopy(submitted_review.value.review or {})
+            latest.updated_at = schema.now()
+            for _, operation in ipairs(latest.operations or {}) do
+              if operation.deferred == true then
+                operation.deferred = nil
+                operation.state = "planned"
+              end
+            end
+            latest.state = attempt_state(latest)
+            return contracts.ok({ document = document, value = { attempt = latest } })
+          end,
+        }, function(marked)
+          if not marked.ok then
+            callback(marked)
+            return
+          end
+          execute_operations(
+            opts,
+            context_value,
+            marked.value.value.attempt.operations,
+            marked.value.value.attempt,
+            callback
+          )
+        end)
+        return transaction
+      end
+    )
+  end)
 end
 
 function M.submit(opts, callback)

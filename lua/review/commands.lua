@@ -70,6 +70,7 @@ local VALUE_FLAGS = {
   ["storage-root"] = true,
   ["request-id"] = true,
   ["body"] = true,
+  ["reuse"] = true,
 }
 
 local BOOLEAN_FLAGS = {

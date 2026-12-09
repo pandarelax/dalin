@@ -87,6 +87,19 @@ function M.render_lines(plan, selected, opts)
   lines[#lines + 1] = "  head: " .. tostring((plan.revision or {}).head_oid or "?")
   lines[#lines + 1] = "  base: " .. tostring((plan.revision or {}).base_oid or "?")
   lines[#lines + 1] = "  event: " .. tostring(plan.event or "COMMENT")
+  if opts.mode ~= nil then
+    lines[#lines + 1] = "  mode: " .. (opts.mode == "pending" and "pending review" or "immediate submission")
+  end
+  if type(opts.pending_reviews) == "table" and #opts.pending_reviews > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "## Existing pending reviews"
+    for _, review in ipairs(opts.pending_reviews) do
+      lines[#lines + 1] = ("  ! review %s owned by %s; reuse explicitly or request a new review"):format(
+        tostring(review.id),
+        tostring(review.user or "you")
+      )
+    end
+  end
 
   lines[#lines + 1] = ""
   lines[#lines + 1] = "## Selected feedback"
@@ -141,7 +154,11 @@ function M.render_lines(plan, selected, opts)
 
   lines[#lines + 1] = ""
   lines[#lines + 1] = "## Actions"
-  lines[#lines + 1] = "  t toggle operation, S include summary fallback, s submit, q close"
+  if opts.mode == "pending" then
+    lines[#lines + 1] = "  t toggle operation, S include summary fallback, s track pending review, q close"
+  else
+    lines[#lines + 1] = "  t toggle operation, S include summary fallback, s submit, q close"
+  end
   if opts.include_summary then
     lines[#lines + 1] = "  summary fallback: enabled"
   end
@@ -158,6 +175,8 @@ local function render(bufnr)
   local info = state[bufnr]
   local lines, index = M.render_lines(effective_plan(info), info.selected, {
     include_summary = info.include_summary,
+    mode = info.mode,
+    pending_reviews = info.pending_reviews,
   })
   info.index = index
   set_lines(bufnr, lines)
@@ -356,6 +375,8 @@ function M.open(plan, opts)
     summary_plan = opts.summary_plan,
     selected = key_set(opts.selected_keys),
     include_summary = opts.include_summary == true,
+    mode = opts.mode or "immediate",
+    pending_reviews = opts.pending_reviews,
     handlers = opts.handlers or {},
     win = win,
     submitting = false,

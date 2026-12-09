@@ -84,6 +84,7 @@ Stable codes established here:
 | `plan_stale` | PR head/base changed after a publication plan was prepared. |
 | `attempt_not_found` | Publication attempt/journal entry does not exist. |
 | `operation_not_found` | Publication operation does not exist. |
+| `pending_review_exists` | An existing owned pending review requires explicit reuse or new creation. |
 | `reconciliation_required` | Uncertain in-flight operation needs explicit reconciliation. |
 | `authorization_required` | Provider write invoked without an authorized publish context. |
 | `id_family_mismatch` | REST/GraphQL identity families were mixed incorrectly. |
@@ -1408,6 +1409,46 @@ context|transport+locator, transport, dry_run?, ...})`:
   `failed`. Successful siblings remain acknowledged. Only acknowledged feedback
   changes local visibility to `remote`; unselected drafts and failed/uncertain
   operations remain local.
+
+### 12.18 Tracked pending reviews and deferred operations
+
+Established by EFW-032 in `publish.lua`, `publication.lua`,
+`providers/github_write.lua`, and `ui/publication.lua`.
+
+`publish.list_pending_reviews({transport, locator, account?})` reads existing
+PENDING reviews and returns only those owned by the authenticated account.
+`publish.create_pending({plan, selection, transport|context, review_body?,
+create_new?, reuse_review_id?})`:
+
+- revalidates the selected plan exactly like immediate submission;
+- detects owned pending reviews unless explicitly reusing or explicitly creating
+  a new one. Without a choice it returns `pending_review_exists` with candidates
+  and writes nothing;
+- begins a `p_` attempt with `mode="pending"`, `submitted=false`, intended
+  event/body, selection scope, and `pending_review` identity;
+- sends only selected inline comments, either as a new GitHub pending review
+  (no `event` field) or into an explicitly reused pending review via
+  `POST /pulls/{n}/reviews/{id}/comments`;
+- acknowledges returned comment/review identities but keeps local visibility
+  `local` and the attempt `pending`; independent operations (file comments,
+  replies, edits, resolutions, summaries) are stored with `deferred=true` and
+  are not sent.
+
+`publish.submit_pending({attempt_id, context|transport+locator, ...})` loads the
+tracked attempt, rejects non-pending or already-submitted attempts, verifies
+current head/base and every stored operation payload hash against a rebuilt plan
+(`plan_stale` on drift), submits the tracked review event/body via
+`POST /pulls/{n}/reviews/{id}/events`, marks the attempt submitted, then claims
+and executes only its deferred operations through the normal journal/adapters.
+Acknowledged pending-review comments become remote-visible only after successful
+submission; partial deferred failure retains acknowledged review comments and
+leaves failed/uncertain operations local and inspectable.
+
+`publication.pending_reviews`/`publish --pending` previews pending mode, shows
+existing owned pending reviews with explicit reuse/new guidance, and
+`publish --submit <attempt-id>` resolves the current session when `--session` is
+omitted. Repeated submission is a no-op error (`invalid_state`) and sends no
+second event.
 
 ## 13. Headless harness
 

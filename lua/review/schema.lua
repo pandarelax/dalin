@@ -39,10 +39,12 @@ M.ORIGINS = { ["local"] = true, remote = true, imported = true }
 M.ACTOR_KINDS = { human = true, agent = true }
 M.PUBLICATION_STATES = {
   planned = true,
+  pending = true,
   in_flight = true,
   acknowledged = true,
   uncertain = true,
   failed = true,
+  deferred = true,
 }
 M.OPERATION_STATES = M.PUBLICATION_STATES
 

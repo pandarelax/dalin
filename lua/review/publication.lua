@@ -129,36 +129,131 @@ function M.open(opts, callback)
       callback(result)
       return
     end
-    local opened = ui.open(result.value.plan, {
-      summary_plan = result.value.summary_plan,
-      handlers = {
-        submit = function(plan, selection, done)
-          M.submit({
-            cwd = opts.cwd,
-            session_id = result.value.session.id,
-            storage_root = result.value.storage_root,
-            repository = result.value.repository,
-            plan = plan,
-            selection = selection,
-            transport = opts.transport,
-            locator = opts.locator,
-            context = opts.context,
-            event = opts.event,
-            request_id = opts.request_id,
-          }, done)
-        end,
-      },
-    })
-    if not opened.ok then
-      callback(opened)
+    local pending = opts.pending == true
+    local function open_view(pending_reviews)
+      local opened = ui.open(result.value.plan, {
+        summary_plan = result.value.summary_plan,
+        mode = pending and "pending" or "immediate",
+        pending_reviews = pending_reviews,
+        handlers = {
+          submit = function(plan, selection, done)
+            if pending then
+              M.create_pending({
+                cwd = opts.cwd,
+                session_id = result.value.session.id,
+                storage_root = result.value.storage_root,
+                repository = result.value.repository,
+                plan = plan,
+                selection = selection,
+                transport = opts.transport,
+                locator = opts.locator,
+                context = opts.context,
+                event = opts.event,
+                review_body = opts.review_body,
+                create_new = opts.create_new,
+                reuse_review = opts.reuse_review,
+                reuse_review_id = opts.reuse_review_id,
+                request_id = opts.request_id,
+              }, done)
+              return
+            end
+            M.submit({
+              cwd = opts.cwd,
+              session_id = result.value.session.id,
+              storage_root = result.value.storage_root,
+              repository = result.value.repository,
+              plan = plan,
+              selection = selection,
+              transport = opts.transport,
+              locator = opts.locator,
+              context = opts.context,
+              event = opts.event,
+              request_id = opts.request_id,
+            }, done)
+          end,
+        },
+      })
+      if not opened.ok then
+        callback(opened)
+        return
+      end
+      callback(contracts.ok({
+        plan = result.value.plan,
+        summary_plan = result.value.summary_plan,
+        bufnr = opened.value.bufnr,
+        win = opened.value.win,
+        mode = pending and "pending" or "immediate",
+        pending_reviews = pending_reviews,
+      }))
+    end
+    if pending and opts.transport and opts.create_new ~= true
+      and opts.reuse_review == nil and opts.reuse_review_id == nil
+    then
+      publish.list_pending_reviews({
+        transport = opts.transport,
+        locator = opts.locator or result.value.plan.destination,
+        account = opts.account or (result.value.context and result.value.context.account),
+      }, function(listed)
+        open_view(listed.ok and listed.value.reviews or {})
+      end)
       return
     end
-    callback(contracts.ok({
-      plan = result.value.plan,
-      summary_plan = result.value.summary_plan,
-      bufnr = opened.value.bufnr,
-      win = opened.value.win,
-    }))
+    open_view(nil)
+  end)
+end
+
+function M.pending_reviews(opts, callback)
+  opts = opts or {}
+  return with_session(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local value = context.value
+    local locator = locator_for(value.session, opts)
+    if locator == nil then
+      callback(contracts.err("invalid_request", "pending review discovery requires a PR session"))
+      return
+    end
+    publish.list_pending_reviews({
+      transport = opts.transport,
+      locator = locator,
+      account = opts.account,
+    }, callback)
+  end)
+end
+
+function M.create_pending(opts, callback)
+  opts = opts or {}
+  if opts.plan ~= nil then
+    return publish.create_pending(opts, callback)
+  end
+  return M.preview(opts, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    opts.plan = result.value.plan
+    opts.session_id = opts.session_id or result.value.session.id
+    opts.storage_root = opts.storage_root or result.value.storage_root
+    publish.create_pending(opts, callback)
+  end)
+end
+
+function M.submit_pending(opts, callback)
+  opts = opts or {}
+  if opts.session_id ~= nil or opts.session ~= nil then
+    return publish.submit_pending(opts, callback)
+  end
+  return with_session(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    opts.session_id = context.value.session.id
+    opts.storage_root = opts.storage_root or context.value.root
+    opts.repository = opts.repository or context.value.repository
+    publish.submit_pending(opts, callback)
   end)
 end
 
@@ -213,12 +308,19 @@ local function command_handler(method)
         number = parsed.positionals[1] or parsed.flags.pr,
         event = event,
         dry_run = parsed.flags["dry-run"] == true,
+        pending = parsed.flags.pending == true,
+        create_new = parsed.flags.new == true,
+        reuse_review_id = parsed.flags.reuse,
+        review_body = parsed.flags.body,
+        attempt_id = parsed.flags.submit,
         request_id = parsed.flags["request-id"] or ids.new("o"),
         transport = require("review.providers.github_transport").new(),
       }
       local target = method
       if method == "open" and parsed.flags["dry-run"] == true then
         target = "dry_run"
+      elseif method == "open" and parsed.flags.submit ~= nil then
+        target = "submit_pending"
       end
       M[target](opts, function(result)
         if not result.ok then
@@ -231,6 +333,8 @@ local function command_handler(method)
             ),
             vim.log.levels.INFO
           )
+        elseif target == "submit_pending" or result.value.pending == true then
+          vim.notify("efiew: pending review tracked; submit it explicitly", vim.log.levels.INFO)
         else
           notify_result(result)
         end

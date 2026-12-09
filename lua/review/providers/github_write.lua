@@ -73,12 +73,15 @@ function M.send_batch(operations, context, transport, callback)
     end
     comments[#comments + 1] = comment_payload(operation, context)
   end
-  return transport.rest_write("POST", base_path(context) .. "/reviews", {
+  local review_body = {
     commit_id = context.head_oid,
-    event = context.event or "COMMENT",
     body = context.review_body or "",
     comments = comments,
-  }, {
+  }
+  if context.pending ~= true then
+    review_body.event = context.event or "COMMENT"
+  end
+  return transport.rest_write("POST", base_path(context) .. "/reviews", review_body, {
     hostname = context.hostname,
   }, function(result)
     if not result.ok then
@@ -185,6 +188,86 @@ function M.send_summaries(operations, context, transport, callback)
       bindings = bindings,
     }))
   end)
+end
+
+function M.send_pending_comments(operations, review_id, context, transport, callback)
+  local auth_error = authorized(context)
+  if auth_error then
+    callback(auth_error)
+    return nil
+  end
+  local bindings = {}
+  local index = 1
+  local failed = nil
+  local function step()
+    if failed ~= nil then
+      callback(failed)
+      return
+    end
+    if index > #operations then
+      callback(contracts.ok({
+        review = { rest_id = tostring(review_id), pending = true },
+        bindings = bindings,
+      }))
+      return
+    end
+    local operation = operations[index]
+    index = index + 1
+    return transport.rest_write(
+      "POST",
+      base_path(context) .. "/reviews/" .. tostring(review_id) .. "/comments",
+      comment_payload(operation, context),
+      { hostname = context.hostname },
+      function(result)
+        if not result.ok then
+          failed = result
+          step()
+          return
+        end
+        bindings[#bindings + 1] = {
+          operation_id = operation.id,
+          acknowledged = true,
+          remote = bind_comment(result.value.data),
+          review_id = tostring(review_id),
+        }
+        step()
+      end
+    )
+  end
+  step()
+  return nil
+end
+
+function M.submit_review(review_id, context, transport, callback)
+  local auth_error = authorized(context)
+  if auth_error then
+    callback(auth_error)
+    return nil
+  end
+  return transport.rest_write(
+    "POST",
+    base_path(context) .. "/reviews/" .. tostring(review_id) .. "/events",
+    {
+      event = context.event or "COMMENT",
+      body = context.review_body or "",
+    },
+    { hostname = context.hostname },
+    function(result)
+      if not result.ok then
+        callback(result)
+        return
+      end
+      local data = result.value.data or {}
+      callback(contracts.ok({
+        review = {
+          rest_id = rest_id(data.id) or tostring(review_id),
+          node_id = data.node_id,
+          state = data.state,
+          url = data.html_url,
+        },
+      }))
+    end
+  )
 end
 
 function M.send_file_comment(operation, context, transport, callback)
