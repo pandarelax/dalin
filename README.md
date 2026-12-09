@@ -6,8 +6,8 @@ implementation; this checkout currently contains the EFW-001 bootstrap
 offline Git repository/comparison layer, the EFW-003 schema/ID/snapshot
 foundation, the EFW-004 atomic session store, the EFW-005 session/revision
 and checkout-binding layer, the EFW-006 conservative anchor resolver
-(the M0 foundation gate), the EFW-007 conversation/domain API, and the
-EFW-008 command parser/lifecycle.
+(the M0 foundation gate), the EFW-007 conversation/domain API, the
+EFW-008 command parser/lifecycle, and the EFW-009 composer/conversation split.
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)

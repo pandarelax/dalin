@@ -700,6 +700,39 @@ Normal source buffers receive no default physical mappings. Built-in
 registered; feature handlers land in later tickets and previously registered
 handlers remain the single dispatch path.
 
+### 11.3 Composer and conversation split
+
+Established by EFW-009 in `lua/review/ui/composer.lua` and
+`lua/review/ui/thread.lua`.
+
+`composer.open({ title, context, body, on_submit, ... })` creates a scratch
+Markdown composer split. Source context is captured before focus moves and is
+rendered above a `-- body (Markdown)` marker; only body lines are submitted.
+Buffer-local mappings provide `<C-s>` save and normal-mode `q` close. Insert
+mode is never intercepted. Closing a changed composer offers
+Save/Discard/Cancel through `vim.ui.select`; cancel leaves it open, discard
+closes without submitting, and save calls `on_submit(body, done)` and closes
+only after a successful Result. Composer buffers are registered as preserved
+owned resources; source buffers and source bytes are never touched.
+
+`thread_view.open(entry, { handlers })` renders a real conversation split from
+a normalized API entry:
+
+- header with type/path/range/resolution;
+- read-only original context (`context_before`, selected lines,
+  `context_after`) even when current location is missing/ambiguous;
+- current location/state/availability and reason;
+- attributed comments with edited/deleted markers;
+- action list with disabled reasons.
+
+Buffer-local keys: `q` close, `r` reply, `e` edit comment, `x` resolve,
+`X` reopen, `?` help. Reply/edit open the composer with captured context.
+Handlers are synchronous Results or asynchronous `done` callbacks and receive
+the normalized entry/comment, never display rows. Successful operations refresh
+the split immediately. `thread_view.select(entries, cb)` returns a single entry
+directly, opens a chooser for overlaps, and returns nil on cancel; it never
+selects one overlap silently.
+
 ## 12. Headless harness
 
 Run from any current directory:
