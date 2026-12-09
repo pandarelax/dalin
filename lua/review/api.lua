@@ -8,6 +8,7 @@ local contracts = require("review.contracts")
 local session = require("review.session")
 local store = require("review.store")
 local thread_ops = require("review.thread")
+local reviewed = require("review.reviewed")
 
 local M = {}
 
@@ -362,6 +363,19 @@ end
 
 function M.report(request, callback)
   return run_mutation(request, thread_ops.report_to_document, callback)
+end
+
+function M.set_reviewed(request, callback)
+  return run_mutation(request, reviewed.toggle_to_document, callback)
+end
+
+function M.reviewed(request)
+  request = request or {}
+  local document = load_document(request)
+  if not document.ok then
+    return document
+  end
+  return reviewed.query(document.value, request)
 end
 
 local function unavailable(feature, ticket)

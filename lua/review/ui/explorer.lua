@@ -238,7 +238,12 @@ function M.render(entries, opts)
   end
   table.sort(file_names)
   for _, path in ipairs(file_names) do
-    lines[#lines + 1] = ("  %s  [%s]"):format(path, changed[path] and "changed" or "annotated")
+    local badge = ""
+    local mark = opts.reviewed and opts.reviewed[path]
+    if mark then
+      badge = mark.valid and " [reviewed]" or (" [review invalid: " .. (mark.reason or "changed") .. "]")
+    end
+    lines[#lines + 1] = ("  %s  [%s]%s"):format(path, changed[path] and "changed" or "annotated", badge)
   end
   if #file_names == 0 then
     lines[#lines + 1] = "  (no annotated files)"

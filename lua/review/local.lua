@@ -451,6 +451,29 @@ function M.reanchor(opts, callback)
   end)
 end
 
+function M.toggle_reviewed(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local path = opts.path
+    if path == nil then
+      local current = vim.api.nvim_buf_get_name(0)
+      if current == "" then
+        callback(contracts.err("invalid_request", "reviewed requires a file buffer or --path"))
+        return
+      end
+      path = overlay_path(context.value.repository.root, current)
+    end
+    api.set_reviewed(request(context.value.session, context.value.root, opts, {
+      path = path,
+      entry = opts.entry,
+    }), callback)
+  end)
+end
+
 local function async_handler(function_name)
   return {
     run = function(parsed)
@@ -491,6 +514,7 @@ function M.register_commands()
   commands.register("files", async_handler("open_explorer"))
   commands.register("diff", async_handler("open_diff"))
   commands.register("reanchor", async_handler("reanchor"))
+  commands.register("reviewed", async_handler("toggle_reviewed"))
 end
 
 return M

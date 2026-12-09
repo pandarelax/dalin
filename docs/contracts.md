@@ -1065,6 +1065,35 @@ awaiting verification for unresolved addressed threads; resolved independently.
 Reports coexist with remote resolved/outdated state and are preserved across
 edits, imports, and reopening.
 
+### 12.6 Reviewed fingerprints
+
+Established by EFW-020 in `lua/review/reviewed.lua`.
+
+`reviewed.comparison_id(document)` hashes source kind, content source, resolved
+base/head OIDs, and comparison policy. Fingerprints include:
+
+- diff scope: old/new paths, old/new modes, old/new content versions, status,
+  kind, and comparison identity;
+- unchanged-file scope: path, mode, saved content hash, source kind, and
+  comparison identity.
+
+`api.set_reviewed(request, callback)` toggles a mark transactionally through the
+store. `api.reviewed({session, path|entry})` returns
+`{reviewed, valid, reason, mark, current}`. Validity is recomputed from the
+current comparison and content/mode:
+
+- content/version change → `content_changed`;
+- mode change → `mode_changed`;
+- comparison/base/head/source change → `comparison_changed`;
+- rename/path change → `rename_changed` or no mark for the new path.
+
+Unchanged annotated files can be marked without a hunk. Resolving a thread never
+marks a file reviewed, and thread state is independent of reviewed state.
+`reviewed` maps persist in `session.reviewed` and survive reload/refresh.
+Explorer file rows display `[reviewed]` or an invalidation reason from the same
+domain result used by exports. PR head/base changes invalidate marks through the
+same comparison identity.
+
 ## 13. Headless harness
 
 Run from any current directory:

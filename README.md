@@ -13,7 +13,8 @@ EFW-012 panel/explorer/navigation, EFW-013 local command integration
 (the M1 gate), EFW-014 GitHub transport/destination resolution, EFW-015
 immutable PR snapshots, EFW-016 paginated conversation normalization,
 EFW-017 transactional remote merges, EFW-018 read-only PR review
-integration (the M2 gate), and EFW-019 agent reports/verification queues.
+integration (the M2 gate), EFW-019 agent reports/verification queues, and
+EFW-020 reviewed fingerprints.
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)
