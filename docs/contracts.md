@@ -1450,6 +1450,32 @@ existing owned pending reviews with explicit reuse/new guidance, and
 omitted. Repeated submission is a no-op error (`invalid_state`) and sends no
 second event.
 
+### 12.19 M5 publication and recovery gate
+
+Established by EFW-033; `--phase M5` runs EFW-028–EFW-033 plus prerequisite
+regressions.
+
+The final command/API surface exposes `publish` preview, `publish --dry-run`,
+`publish --pending [--new|--reuse <id>]`, `publish --submit <attempt-id>`,
+`publish --recover`, and `publish --reconcile <attempt-id> --operation <id>
+[--node-id <id>|--remote-id <id>] [--evidence <text>]`. Reconcile applies
+acknowledged bindings to local visibility only after an unambiguous match;
+`publish --recover` converts interrupted in-flight operations to uncertain.
+
+`publish.submit`/`create_pending` refuse to start a new plan while any journal
+operation is `in_flight` or `uncertain`, returning `reconciliation_required`;
+this prevents a blind retry from duplicating a remotely accepted review. After
+explicit reconciliation and visibility binding, a fresh preview excludes the
+reconciled feedback and republishes only remaining local drafts.
+
+The gate scenario exercises an immediate mixed plan (inline, file, summary,
+reply, owned edit, resolution) plus a second review round, a lost-response
+reconcile-before-retry flow, and pending creation/submission without
+`--session`. Dirty unrelated files, unrelated unselected drafts, and the local
+checkout remain untouched: no commit, push, checkout, PR retarget, or implicit
+cleanup occurs. These are deterministic fake-provider tests; live-provider
+smoke verification remains a separate release-ticket activity.
+
 ## 13. Headless harness
 
 Run from any current directory:

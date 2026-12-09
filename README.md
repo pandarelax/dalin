@@ -20,8 +20,9 @@ EFW-024 structured suggestions, EFW-025 guarded suggestion apply,
 EFW-026 owned temporary PR worktrees, EFW-027 suggestion/editable-PR
 integration (M4 gate), EFW-028 publication plans/eligibility, EFW-029
 durable publication journal/uncertain recovery, EFW-030 journal-controlled
-GitHub writes, EFW-031 explicit publication preview/selection/submission, and
-EFW-032 tracked pending reviews/deferred operations.
+GitHub writes, EFW-031 explicit publication preview/selection/submission,
+EFW-032 tracked pending reviews/deferred operations, and EFW-033 end-to-end
+publication/recovery gate (M5).
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)

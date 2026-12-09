@@ -1594,6 +1594,23 @@ function M.create_pending(opts, callback)
       callback(contracts.err("invalid_request", "pending publication requires an explicit transport"))
       return nil
     end
+    local unresolved = M.unresolved_operations({
+      session_id = opts.session_id or plan.session_id,
+      storage_root = opts.storage_root,
+      repository = opts.repository,
+    })
+    if not unresolved.ok then
+      callback(unresolved)
+      return
+    end
+    if #unresolved.value > 0 then
+      callback(contracts.err(
+        "reconciliation_required",
+        "resolve uncertain publication operations before creating another pending plan",
+        { operations = unresolved.value }
+      ))
+      return
+    end
     local selected = revalidated.value.operations
     local batch = {}
     local deferred = {}
@@ -1941,6 +1958,53 @@ function M.submit_pending(opts, callback)
   end)
 end
 
+function M.unresolved_operations(opts)
+  opts = opts or {}
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    return root
+  end
+  local loaded = store.read_session({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+  })
+  if not loaded.ok then
+    return loaded
+  end
+  local unresolved = {}
+  for _, attempt in ipairs(loaded.value.publication_attempts or {}) do
+    for _, operation in ipairs(attempt.operations or {}) do
+      if operation.state == "in_flight" or operation.state == "uncertain" then
+        unresolved[#unresolved + 1] = {
+          attempt_id = attempt.id,
+          operation_id = operation.id,
+          kind = operation.kind,
+          state = operation.state,
+          mode = attempt.mode,
+        }
+      end
+    end
+  end
+  return contracts.ok(unresolved)
+end
+
+local function guard_unresolved(opts, callback)
+  local unresolved = M.unresolved_operations(opts)
+  if not unresolved.ok then
+    callback(unresolved)
+    return false
+  end
+  if #unresolved.value > 0 then
+    callback(contracts.err(
+      "reconciliation_required",
+      "resolve uncertain publication operations before creating or sending another plan",
+      { operations = unresolved.value }
+    ))
+    return false
+  end
+  return true
+end
+
 function M.submit(opts, callback)
   opts = opts or {}
   local plan = opts.plan
@@ -1978,6 +2042,13 @@ function M.submit(opts, callback)
         revision = plan.revision,
         event = plan.event,
       }))
+      return
+    end
+    if not guard_unresolved({
+      session_id = opts.session_id or plan.session_id,
+      storage_root = opts.storage_root,
+      repository = opts.repository,
+    }, callback) then
       return
     end
     if opts.transport == nil then

@@ -71,6 +71,12 @@ local VALUE_FLAGS = {
   ["request-id"] = true,
   ["body"] = true,
   ["reuse"] = true,
+  ["reconcile"] = true,
+  ["attempt"] = true,
+  ["operation"] = true,
+  ["node-id"] = true,
+  ["remote-id"] = true,
+  ["evidence"] = true,
 }
 
 local BOOLEAN_FLAGS = {
@@ -95,6 +101,7 @@ local BOOLEAN_FLAGS = {
   ["resolved"] = true,
   ["resume"] = true,
   ["rebind"] = true,
+  ["recover"] = true,
 }
 
 local HANDLERS = {}

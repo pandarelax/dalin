@@ -257,6 +257,37 @@ function M.submit_pending(opts, callback)
   end)
 end
 
+function M.reconcile(opts, callback)
+  opts = opts or {}
+  return publish.reconcile(opts, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    if result.value.reconciled ~= true then
+      callback(result)
+      return
+    end
+    publish.apply_acknowledgements({
+      session_id = opts.session_id or opts.session,
+      storage_root = opts.storage_root,
+      repository = opts.repository,
+      attempt_id = opts.attempt_id or opts.id,
+    }, function(applied)
+      if not applied.ok then
+        callback(applied)
+        return
+      end
+      result.value.applied = applied.value
+      callback(result)
+    end)
+  end)
+end
+
+function M.recover(opts, callback)
+  return publish.recover_in_flight(opts, callback)
+end
+
 function M.dry_run(opts, callback)
   opts = opts or {}
   return M.preview(opts, function(result)
@@ -312,7 +343,14 @@ local function command_handler(method)
         create_new = parsed.flags.new == true,
         reuse_review_id = parsed.flags.reuse,
         review_body = parsed.flags.body,
-        attempt_id = parsed.flags.submit,
+        attempt_id = parsed.flags.submit or parsed.flags.reconcile or parsed.flags.attempt,
+        operation_id = parsed.flags.operation,
+        match = {
+          unambiguous = parsed.flags["node-id"] ~= nil or parsed.flags["remote-id"] ~= nil,
+          node_id = parsed.flags["node-id"],
+          remote_id = parsed.flags["remote-id"],
+          evidence = parsed.flags.evidence,
+        },
         request_id = parsed.flags["request-id"] or ids.new("o"),
         transport = require("review.providers.github_transport").new(),
       }
@@ -321,6 +359,10 @@ local function command_handler(method)
         target = "dry_run"
       elseif method == "open" and parsed.flags.submit ~= nil then
         target = "submit_pending"
+      elseif method == "open" and parsed.flags.reconcile ~= nil then
+        target = "reconcile"
+      elseif method == "open" and parsed.flags.recover == true then
+        target = "recover"
       end
       M[target](opts, function(result)
         if not result.ok then
@@ -335,6 +377,16 @@ local function command_handler(method)
           )
         elseif target == "submit_pending" or result.value.pending == true then
           vim.notify("efiew: pending review tracked; submit it explicitly", vim.log.levels.INFO)
+        elseif target == "reconcile" then
+          vim.notify(
+            result.value.reconciled and "efiew: publication reconciled" or "efiew: reconciliation left uncertain",
+            result.value.reconciled and vim.log.levels.INFO or vim.log.levels.WARN
+          )
+        elseif target == "recover" then
+          vim.notify(
+            ("efiew: %d in-flight operation(s) marked uncertain"):format(#(result.value.recovered or {})),
+            vim.log.levels.WARN
+          )
         else
           notify_result(result)
         end
