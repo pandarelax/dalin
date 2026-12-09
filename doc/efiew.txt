@@ -57,6 +57,11 @@ setup time.
 ==============================================================================
 3. COMMAND REFERENCE                                       *efiew-commands*
 
+Find conversations with the configured picker (Snacks when `ui.picker = "snacks"`,
+otherwise native; Telescope is not a separate adapter):
+  :Review find [--filter <filter>]
+  :Review threads [--filter <filter>]
+
 Local/no-network:
   :Review start [--commit <oid>] [--base <ref>] [--new] [--resume]
   :Review sessions [<id>]          list/select a session (never prunes)
@@ -68,6 +73,7 @@ Local/no-network:
   :Review suggest
   :Review apply [--id <comment-id>]
   :Review thread [--id <id>] | :Review threads [--filter <filter>]
+  :Review find [--filter <filter>]
   :Review reply [--id <id>] | :Review resolve | :Review reopen
   :Review reanchor
   :Review next | :Review prev

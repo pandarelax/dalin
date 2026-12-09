@@ -18,6 +18,7 @@ local ACTION_LIST = {
   "explorer",
   "export",
   "files",
+  "find",
   "gc",
   "health",
   "help",

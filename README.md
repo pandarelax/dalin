@@ -85,7 +85,7 @@ reports the exact `git push -u` step.
 ## Command families
 
 - Local: `start`, `sessions`, `enable`, `disable`, `target`, `refresh`, `comment`,
-  `suggest`, `apply`, `thread`, `threads`, `reply`, `resolve`, `reopen`,
+  `suggest`, `apply`, `thread`, `threads`, `find`, `reply`, `resolve`, `reopen`,
   `reanchor`, `next`, `prev`, `files`, `hunks`, `diff`, `explorer`, `reviewed`,
   `delete`, `undo`, `export`, `restore`, `toggle`, `clear`, `gc`, `health`,
   `migrate`, `help`, `status`, `close`.

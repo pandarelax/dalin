@@ -11,6 +11,7 @@ local git = require("review.git")
 local ids = require("review.id")
 local lifecycle = require("review.lifecycle")
 local overlay = require("review.overlay")
+local pickers = require("review.pickers")
 local session = require("review.session")
 local snapshot = require("review.snapshot")
 local store = require("review.store")
@@ -280,6 +281,36 @@ function M.comment(opts, callback)
   end)
 end
 
+local function thread_handlers(context, entry, opts)
+  return {
+    reply = function(current, body, done)
+      return api.reply(request(context.session, context.root, opts, {
+        thread_id = entry.id,
+        body = body,
+      }), done)
+    end,
+    resolve = function(current, done)
+      return api.resolve(request(context.session, context.root, opts, {
+        thread_id = entry.id,
+      }), done)
+    end,
+    reopen = function(current, done)
+      return api.reopen(request(context.session, context.root, opts, {
+        thread_id = entry.id,
+      }), done)
+    end,
+    apply = function(current, comment, done)
+      local buffer = vim.api.nvim_get_current_buf()
+      return api.apply_suggestion(request(context.session, context.root, opts, {
+        thread_id = entry.id,
+        comment_id = comment.id,
+        bufnr = buffer,
+        root = editable_root(context, buffer),
+      }), done)
+    end,
+  }
+end
+
 function M.open_thread(opts, callback)
   opts = opts or {}
   return with_context(opts, function(context)
@@ -322,33 +353,7 @@ function M.open_thread(opts, callback)
         callback(contracts.ok({ cancelled = true }))
         return
       end
-      local handlers = {
-        reply = function(current, body, done)
-          return api.reply(request(context.value.session, context.value.root, opts, {
-            thread_id = entry.id,
-            body = body,
-          }), done)
-        end,
-        resolve = function(current, done)
-          return api.resolve(request(context.value.session, context.value.root, opts, {
-            thread_id = entry.id,
-          }), done)
-        end,
-        reopen = function(current, done)
-          return api.reopen(request(context.value.session, context.value.root, opts, {
-            thread_id = entry.id,
-          }), done)
-        end,
-        apply = function(current, comment, done)
-          local buffer = vim.api.nvim_get_current_buf()
-          return api.apply_suggestion(request(context.value.session, context.value.root, opts, {
-            thread_id = entry.id,
-            comment_id = comment.id,
-            bufnr = buffer,
-            root = editable_root(context.value, buffer),
-          }), done)
-        end,
-      }
+      local handlers = thread_handlers(context.value, entry, opts)
       local opened = thread_view.open(entry, { handlers = handlers })
       callback(opened)
     end)
@@ -853,13 +858,43 @@ function M.threads_command(opts, callback)
       callback(entries)
       return
     end
-    local panel = explorer.open_explorer({
-      session = context.value.session.id,
-      storage_root = context.value.root,
-      changed_files = opts.changed_files or {},
-      filters = filters,
-    })
-    callback(contracts.ok({ panel = panel.value, count = entries.value.count, filter = filter }))
+    local filtered = explorer.filter(entries.value.entries, filters)
+    if #filtered == 0 then
+      callback(contracts.ok({ count = 0, cancelled = true }))
+      return
+    end
+    local items = pickers.items(filtered)
+    for _, item in ipairs(items) do
+      local entry = item.entry
+      local body = ""
+      for _, comment in ipairs(entry.comments or {}) do
+        if not comment.deleted and (comment.body or "") ~= "" then
+          local author = comment.author and comment.author.name or "comment"
+          body = author .. ": " .. (vim.split(comment.body, "\n", { plain = true })[1] or "")
+          break
+        end
+      end
+      local location = entry.path
+      if entry.start_line ~= nil then
+        location = location .. ":" .. entry.start_line
+      end
+      item.text = body ~= "" and (location .. "  " .. body) or location
+    end
+    pickers.select(items, {
+      prompt = "Review comments",
+      format_item = function(item)
+        return item.text
+      end,
+    }, function(item)
+      if item == nil then
+        callback(contracts.ok({ count = #filtered, cancelled = true }))
+        return
+      end
+      callback(thread_view.open(item.entry, {
+        handlers = thread_handlers(context.value, item.entry, opts),
+      }))
+    end)
+    return nil
   end)
 end
 
@@ -1050,7 +1085,7 @@ function M.register_commands()
       return contracts.ok({ pending = true })
     end,
   })
-  commands.register("threads", {
+  local threads_handler = {
     run = function(parsed)
       M.threads_command({
         cwd = vim.fn.getcwd(),
@@ -1059,7 +1094,9 @@ function M.register_commands()
       }, notify_result)
       return contracts.ok({ pending = true })
     end,
-  })
+  }
+  commands.register("threads", threads_handler)
+  commands.register("find", threads_handler)
   commands.register("hunks", {
     run = function(parsed)
       M.open_hunks({ cwd = vim.fn.getcwd(), session_id = parsed.flags.session }, notify_result)

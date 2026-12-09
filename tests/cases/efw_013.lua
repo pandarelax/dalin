@@ -90,6 +90,20 @@ return {
         ctx.truthy(replied.ok, "reply")
         ctx.eq(replied.value.entry.comment_count, 2)
 
+        local picker_items = nil
+        local original_select = vim.ui.select
+        vim.ui.select = function(items, _, choose)
+          picker_items = items
+          choose(items[1], 1)
+        end
+        local picked = call(ctx, local_review.threads_command, { cwd = repo.dir })
+        vim.ui.select = original_select
+        ctx.truthy(picked.ok, "picker finder: " .. vim.inspect(picked.error))
+        ctx.match(picker_items[1].text, "a%.txt:2")
+        ctx.match(picker_items[1].text, "reviewer: Please explain this line%.")
+        ctx.truthy(require("review.ui.thread").is_thread(picked.value.bufnr), "picker selection opens thread")
+        require("review.ui.thread").close(picked.value.bufnr)
+
         local thread = call(ctx, local_review.open_thread, { id = thread_id, cwd = repo.dir })
         ctx.truthy(thread.ok, "thread view")
         local thread_lines = vim.api.nvim_buf_get_lines(thread.value.bufnr, 0, -1, false)
