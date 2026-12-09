@@ -1,0 +1,44 @@
+# Lean-patch progress
+
+## LP-00 — baseline and compatibility
+
+- Commit: `ddde8d1`
+- Production: unchanged 47 files / 20,380 physical / 19,088 nonblank.
+- Tests: 51 → 56 files / 16,275 → 17,352 physical.
+- Added schema-v1 local/PR fixtures, shared lean test helpers, LP-00 round-trip
+  tests, and standalone red probes.
+- Full suite after patch: 151 passed.
+
+## LP-01 — one review context and behavior fixes
+
+- Base: `ddde8d1`; production compatibility preserved.
+- Added `lua/review/context.lua`: repository/store/session/actor/source
+  resolution with explicit-session precedence and source capture before async
+  work. Used by local and publication orchestration.
+- Fixed suggestion composition to reuse the captured source buffer/path/range
+  instead of the active composer buffer.
+- Fixed CLI explicit-session discovery from the current repository.
+- Fixed `import` repository discovery from cwd/session context.
+- PR command now selects/activates the opened session and honors `--worktree`.
+- Removed the global `overlay_path`; it is local to the review integration.
+- Added LP-01 interaction tests:
+  - suggestion composer -> persisted source-backed suggestion
+  - CLI `show --session` from a repository
+  - import reaches provider boundary through discovery
+  - session selection rebinds lifecycle
+- Full suite: 155 passed, 0 failed.
+- Production metric change: 47 → 48 files; 20,380 → 20,515 physical;
+  19,088 → 19,214 nonblank (context seam added; duplicated context bodies
+  removed from local/publication). Temporary net growth is recorded, not
+  claimed as a reduction.
+
+### LP-01 remaining before the lean goal is complete
+
+- The fully declarative action table and removal of the remaining command
+  wrapper/flag-table duplication are not landed yet. Current command
+  registrations still exist per module.
+- PR-open activation is implemented in the command boundary; a fake-provider
+  command test for it remains to be added with the provider-boundary patch.
+- Advertised `api.files`/`api.hunks` still carry ticket-era placeholders; they
+  should be replaced by working domain/view functions in the next read-model
+  patch rather than kept as parallel paths.

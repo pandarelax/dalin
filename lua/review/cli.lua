@@ -121,15 +121,15 @@ end
 
 local function resolve_context(parsed)
   local flags = parsed.flags
+  local storage_root = flags["storage-root"] and absolute(flags["storage-root"]) or nil
   local repository = nil
-  if flags.repo or not flags.session then
+  if flags.repo or storage_root == nil then
     local found = discover(flags)
     if not found.ok then
       return found
     end
     repository = found.value
   end
-  local storage_root = flags["storage-root"] and absolute(flags["storage-root"]) or nil
   local session_id = flags.session
   if session_id == nil then
     if repository == nil then

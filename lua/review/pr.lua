@@ -15,6 +15,7 @@ local ids = require("review.id")
 local lifecycle = require("review.lifecycle")
 local session = require("review.session")
 local store = require("review.store")
+local worktree = require("review.worktree")
 
 local M = {}
 
@@ -172,11 +173,17 @@ function M.import(opts, callback)
     callback(contracts.err("invalid_request", "import requires an explicit GitHub transport"))
     return nil
   end
-  local root = store.resolve_root({ repository = opts.repository, storage_root = opts.storage_root })
   if opts.repository == nil and opts.storage_root == nil then
-    callback(contracts.err("invalid_request", "import requires repository or storage_root"))
-    return nil
+    return git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
+      if not found.ok then
+        callback(found)
+        return
+      end
+      opts.repository = found.value
+      M.import(opts, callback)
+    end)
   end
+  local root = store.resolve_root({ repository = opts.repository, storage_root = opts.storage_root })
   if not root.ok then
     callback(root)
     return nil
@@ -330,15 +337,38 @@ local function command_handler(method, network)
         number = parsed.positionals[1] or parsed.flags.pr,
         url = parsed.positionals[1],
         cached = parsed.flags.cached == true,
+        worktree = parsed.flags.worktree == true,
         session_id = parsed.flags.session,
         transport = network and require("review.providers.github_transport").new() or nil,
       }
       M[method](opts, function(result)
         if not result.ok then
           vim.notify("efiew: " .. result.error.message, vim.log.levels.ERROR)
-        else
-          vim.notify("efiew: PR review ready", vim.log.levels.INFO)
+          return
         end
+        local opened = result.value
+        local repository = opened.repository
+        if repository ~= nil and opened.session ~= nil then
+          session.select({
+            repository = repository,
+            session_id = opened.session.id,
+          }, function(selected)
+            if selected.ok then
+              lifecycle.activate({ repository = repository })
+            end
+            if opts.worktree then
+              worktree.open_or_create(opened.session, {
+                worktree = true,
+                repository = repository,
+              }, function(created)
+                if created.ok and created.value.path then
+                  vim.notify("efiew: worktree " .. created.value.path, vim.log.levels.INFO)
+                end
+              end)
+            end
+          end)
+        end
+        vim.notify("efiew: PR review ready", vim.log.levels.INFO)
       end)
       return contracts.ok({ pending = true })
     end,

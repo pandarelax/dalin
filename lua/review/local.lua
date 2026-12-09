@@ -4,6 +4,7 @@ local anchor = require("review.anchor")
 local api = require("review.api")
 local commands = require("review.commands")
 local composer = require("review.ui.composer")
+local context_mod = require("review.context")
 local contracts = require("review.contracts")
 local diff_ui = require("review.ui.diff")
 local explorer = require("review.ui.explorer")
@@ -30,31 +31,17 @@ local function notify_result(result)
 end
 
 local function with_context(opts, callback)
-  local discovery = git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
-    if not found.ok then
-      callback(found)
+  opts = opts or {}
+  return context_mod.resolve(opts, function(result)
+    if not result.ok then
+      callback(result)
       return
     end
-    local repository = found.value
-    local current = session.current({ repository = repository, storage_root = opts.storage_root })
-    if not current.ok then
-      callback(contracts.err("no_session", "no active review session; run :Review start", {
-        cause = current.error,
-      }))
-      return
+    if opts.actor == nil then
+      opts.actor = result.value.actor
     end
-    local root = store.resolve_root({ repository = repository, storage_root = opts.storage_root })
-    if not root.ok then
-      callback(root)
-      return
-    end
-    callback(contracts.ok({
-      repository = repository,
-      session = current.value.session,
-      root = root.value,
-    }))
+    callback(result)
   end)
-  return discovery
 end
 
 local function request(session_doc, root, opts, extra)
@@ -70,14 +57,27 @@ local function request(session_doc, root, opts, extra)
   return value
 end
 
+local function overlay_path(root, path)
+  if type(root) ~= "string" or type(path) ~= "string" then
+    return path
+  end
+  local prefix = root .. "/"
+  if path:sub(1, #prefix) == prefix then
+    return path:sub(#prefix + 1)
+  end
+  return path
+end
+
 local function build_anchor(context, opts)
-  local buffer = vim.api.nvim_get_current_buf()
-  local path = vim.api.nvim_buf_get_name(buffer)
+  opts = opts or {}
+  local source = context.source or {}
+  local buffer = opts.source_buf or source.bufnr or vim.api.nvim_get_current_buf()
+  local path = opts.source_path or source.path or vim.api.nvim_buf_get_name(buffer)
   if path == "" then
     return contracts.err("invalid_request", "current buffer has no file path")
   end
   local relative = overlay_path(context.repository.root, path)
-  local range = opts.range
+  local range = opts.range or source.range
   if range == nil then
     local line = vim.api.nvim_win_get_cursor(0)[1]
     range = { start_line = line, end_line = line }
@@ -155,14 +155,6 @@ local function build_anchor(context, opts)
       availability = "saved",
     },
   })
-end
-
-function overlay_path(root, path)
-  local prefix = root .. "/"
-  if path:sub(1, #prefix) == prefix then
-    return path:sub(#prefix + 1)
-  end
-  return path
 end
 
 local function editable_root(context, bufnr)
@@ -564,6 +556,8 @@ function M.suggest(opts, callback)
       local built = build_anchor(context.value, {
         range = range,
         file = false,
+        source_buf = buffer,
+        source_path = path,
       })
       if not built.ok then
         done(built)

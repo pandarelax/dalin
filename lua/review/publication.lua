@@ -3,12 +3,10 @@
 -- Provider reads happen only for explicit publish preview/dry-run/submit paths.
 -- Writes happen only after the reviewer submits a selected preview plan.
 
+local context_mod = require("review.context")
 local contracts = require("review.contracts")
-local git = require("review.git")
 local ids = require("review.id")
 local publish = require("review.publish")
-local session = require("review.session")
-local store = require("review.store")
 local ui = require("review.ui.publication")
 
 local M = {}
@@ -22,35 +20,11 @@ local function notify_result(result)
 end
 
 local function with_session(opts, callback)
-  return git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
-    if not found.ok then
-      callback(found)
-      return
-    end
-    local repository = found.value
-    local root = store.resolve_root({ repository = repository, storage_root = opts.storage_root })
-    if not root.ok then
-      callback(root)
-      return
-    end
-    if opts.session_id ~= nil then
-      local loaded = store.read_session({ storage_root = root.value, session_id = opts.session_id })
-      if not loaded.ok then
-        callback(loaded)
-        return
-      end
-      callback(contracts.ok({ repository = repository, root = root.value, session = loaded.value }))
-      return
-    end
-    local current = session.current({ repository = repository, storage_root = opts.storage_root })
-    if not current.ok then
-      callback(contracts.err("no_session", "no active review session; run :Review start or :Review pr", {
-        cause = current.error,
-      }))
-      return
-    end
-    callback(contracts.ok({ repository = repository, root = root.value, session = current.value.session }))
-  end)
+  return context_mod.resolve({
+    cwd = opts.cwd,
+    storage_root = opts.storage_root,
+    session_id = opts.session_id,
+  }, callback)
 end
 
 local function locator_for(document, opts)
