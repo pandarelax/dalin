@@ -354,6 +354,7 @@ function M.disable()
   cancel_jobs()
   close_timers()
   clear_namespaces()
+  pcall(require("review.render.extmarks").clear_all)
   close_windows()
   close_buffers()
 

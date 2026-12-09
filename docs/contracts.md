@@ -761,6 +761,38 @@ converted line without changing bytes.
 Viewer and snapshot buffers/windows register with the lifecycle so explicit
 teardown closes owned resources.
 
+### 11.5 Buffer overlays and offline refresh
+
+Established by EFW-011 in `lua/review/overlay.lua` and
+`lua/review/render/extmarks.lua`.
+
+`overlay.attach(bufnr, {root, relative_path, session_id, content_source})`
+tracks a buffer without writing it. `overlay.capture` deliberately snapshots
+the current buffer on comment/save/refresh/export boundaries and returns an
+anchor whose original evidence uses `source = "buffer"` and
+`availability = "buffer_only"`; it also records the saved-file hash separately.
+Unsaved coordinates are never exported as verified disk coordinates.
+
+`overlay.resolve(bufnr, original)` re-resolves immutable original evidence
+against the actual saved file. After save, `overlay.on_save` refreshes the saved
+baseline and resolution can become `exact`/`saved`. After discard/reload, the
+buffer-only original snapshot survives and resolves `outdated`/`missing`
+against disk. `overlay.check_external` detects outside file replacement without
+touching buffer bytes. Index/commit/PR sessions attached to an ordinary worktree
+buffer keep the overlay labelled `buffer`/`buffer_only`; they are never
+relabelled as the immutable source.
+
+`render/extmarks.project` and `overlay.project` place live extmarks/signs for
+confident current anchors. Extmarks are projections only: movement after edits
+never rewrites original evidence and never authorizes apply/publication.
+Lifecycle teardown clears all overlays.
+
+`overlay.refresh` rereads the latest store generation, checks attached saved
+files for external changes, and delegates to `session.refresh`. It performs no
+network/provider operation, preserves concurrent CLI threads, appends revisions
+for committed changes, and reports external changes instead of overwriting the
+buffer.
+
 ## 12. Headless harness
 
 Run from any current directory:
