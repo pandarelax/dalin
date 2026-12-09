@@ -7,6 +7,15 @@ local M = {}
 
 local namespace = vim.api.nvim_create_namespace("efiew_overlays")
 local by_buffer = {}
+local enabled = true
+
+function M.set_enabled(value)
+  enabled = value == true
+end
+
+function M.is_enabled()
+  return enabled
+end
 
 function M.namespace()
   return namespace
@@ -26,7 +35,7 @@ function M.clear_all()
 end
 
 function M.project(bufnr, entry)
-  if not vim.api.nvim_buf_is_valid(bufnr) then
+  if not enabled or not vim.api.nvim_buf_is_valid(bufnr) then
     return nil
   end
   local current = entry.current

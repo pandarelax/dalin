@@ -793,6 +793,39 @@ network/provider operation, preserves concurrent CLI threads, appends revisions
 for committed changes, and reports external changes instead of overwriting the
 buffer.
 
+### 11.6 Action panel, explorer, and navigation
+
+Established by EFW-012 in `lua/review/ui/explorer.lua`,
+`lua/review/pickers/vim_ui.lua`, and sign projection in `render/extmarks.lua`.
+
+`explorer.open_panel` shows session/context, unresolved and awaiting-verification
+counts, local drafts, queues, and action keys. It is useful in a clean repository
+with only unchanged-code feedback. Buffer-local keys: `c` comment, `t` threads,
+`f` explorer, `d` diff, `?` help, `q` close.
+
+`explorer.open_explorer` reads normalized `api.entries` and groups files plus
+queues:
+
+- needs action;
+- awaiting verification (addressed disposition);
+- uncertain anchors (ambiguous/missing/outdated);
+- resolved;
+- local drafts.
+
+Filters include resolution, disposition, anchor state, path, type, and scope.
+Entries are ordered by path, range, then ID. Same-path/range overlaps show an
+`[xN]` count. `Enter` opens the selected conversation, `]t`/`[t` navigate
+entries, `q` closes. `explorer.refresh` reloads by stable IDs, keeps the
+selected entry when it survives, and leaves the session usable after closing.
+
+`pickers/vim_ui.select` is the mandatory dependency-free picker around
+`vim.ui.select`; no third-party picker is required.
+
+Signs use ASCII `!` extmark signs only in attached buffers. `extmarks.set_enabled`
+supports no-sign mode. Code buffers receive no physical mappings or virtual
+thread bodies; lifecycle teardown clears projections without changing source
+bytes.
+
 ## 12. Headless harness
 
 Run from any current directory:
