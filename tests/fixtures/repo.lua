@@ -37,6 +37,51 @@ function M.init(prefix)
     return path
   end
 
+  repo.write_bytes = function(relative, bytes)
+    local path = repo.path(relative)
+    vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
+    local fd, open_error = vim.uv.fs_open(path, "w", 420)
+    if not fd then
+      error("could not open fixture file for writing: " .. tostring(open_error))
+    end
+    vim.uv.fs_write(fd, bytes, 0)
+    vim.uv.fs_close(fd)
+    return path
+  end
+
+  repo.read_bytes = function(relative)
+    local path = repo.path(relative)
+    local fd = vim.uv.fs_open(path, "r", 438)
+    if not fd then
+      return nil
+    end
+    local stat = vim.uv.fs_fstat(fd)
+    local bytes = stat and stat.size > 0 and vim.uv.fs_read(fd, stat.size, 0) or ""
+    vim.uv.fs_close(fd)
+    return bytes
+  end
+
+  repo.symlink = function(relative, target)
+    local path = repo.path(relative)
+    vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
+    local ok, link_error = vim.uv.fs_symlink(target, path)
+    if not ok then
+      error("could not create fixture symlink: " .. tostring(link_error))
+    end
+    return path
+  end
+
+  repo.chmod = function(relative, mode)
+    local ok, chmod_error = vim.uv.fs_chmod(repo.path(relative), mode)
+    if not ok then
+      error("could not chmod fixture file: " .. tostring(chmod_error))
+    end
+  end
+
+  repo.exists = function(relative)
+    return vim.uv.fs_lstat(repo.path(relative)) ~= nil
+  end
+
   repo.read = function(relative)
     return vim.fn.readfile(repo.path(relative))
   end

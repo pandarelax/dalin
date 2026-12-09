@@ -17,7 +17,9 @@ local function fake_handle(response)
   }
 end
 
-function M.record()
+function M.record(options)
+  options = options or {}
+
   local original = {
     system = vim.system,
     fn_system = vim.fn.system,
@@ -26,6 +28,7 @@ function M.record()
 
   local state = {
     calls = {},
+    pending = {},
     restored = false,
   }
 
@@ -40,7 +43,27 @@ function M.record()
   end
 
   vim.system = function(command, opts, on_exit)
-    record("vim.system", command, opts)
+    local entry = record("vim.system", command, opts)
+    if options.defer then
+      entry.on_exit = on_exit
+      entry.killed = false
+      entry.signal = nil
+      state.pending[#state.pending + 1] = entry
+      return {
+        wait = function()
+          return { code = 0, signal = 0, stdout = "", stderr = "" }
+        end,
+        kill = function(_, signal)
+          entry.killed = true
+          entry.signal = signal
+        end,
+        is_closing = function()
+          return false
+        end,
+        pid = 0,
+      }
+    end
+
     local response = { code = 0, signal = 0, stdout = "", stderr = "" }
     if type(on_exit) == "function" then
       on_exit(response)

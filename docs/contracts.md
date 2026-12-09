@@ -45,6 +45,12 @@ Stable codes established here:
 | `source_modified` | Content changed after it was inspected. |
 | `provider_ineligible` | Feedback cannot be published inline for this provider. |
 | `unsupported_schema` | Persisted schema is newer than the reader supports. |
+| `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
+| `missing_object` | Git object is unavailable offline; no fetch was attempted. |
+| `git_failed` | Git exited unsuccessfully for another reason. |
+| `git_timeout` | A bounded Git invocation timed out. |
+| `git_parse_failed` | Machine-readable Git output did not match the expected shape. |
+| `cancelled` | The caller cancelled the asynchronous operation. |
 
 ## 2. Completion callbacks and cancellation
 
@@ -150,7 +156,136 @@ After a committed domain mutation, emit session-scoped `User` events:
 Editor events are scheduled through the lifecycle service; the headless CLI
 does not create UI just to mutate a thread.
 
-## 8. Persistence and network boundaries
+## 8. Git repository and comparison contracts
+
+Established by EFW-002 in `lua/review/git.lua` and `lua/review/diff.lua`.
+
+### 8.1 Repository descriptor
+
+`git.discover({ cwd = <path> }, callback)` resolves from any directory inside a
+worktree and returns:
+
+```lua
+{
+  root = "/abs/worktree",
+  git_dir = "/abs/worktree/.git",              -- per-checkout
+  common_dir = "/abs/worktree/.git",           -- shared by linked worktrees
+  cwd = "/abs/start/dir",
+  checkout_id = "co_<sha256 of canonical git_dir>",
+  repository_id = "repo_<sha256 of canonical common_dir>",
+  is_bare = false,
+  is_worktree = true,
+  object_format = "sha1",                      -- or "sha256"
+  context = {
+    head_oid = "<oid or nil>",
+    branch = "main",                           -- nil when detached
+    detached = false,
+    unborn = false,
+  },
+}
+```
+
+Linked worktrees share `repository_id`/`common_dir` while retaining distinct
+`checkout_id`/`root`. Discovery outside a worktree returns `not_a_worktree`.
+Calls from subdirectories resolve the repository root and never narrow the
+comparison to that subdirectory.
+
+### 8.2 Comparison request and result
+
+`git.compare(request, callback)` accepts:
+
+```lua
+{
+  cwd = "/abs/start/dir",        -- or repository = <descriptor>
+  content_source = "worktree",   -- worktree | index | commit
+  base = "main",                 -- requested base ref; nil means the default
+  head = "<oid-or-ref>",         -- required for content_source = "commit"
+  policy = "merge-base",         -- direct | merge-base; nil uses the default
+}
+```
+
+Defaults preserve the content source:
+
+| Content source | New-side content | Default base | Default policy |
+| --- | --- | --- | --- |
+| `worktree` | Saved tracked files plus nonignored untracked files | `HEAD` | `direct` |
+| `index` | Index content, excluding later unstaged edits | `HEAD` | `direct` |
+| `commit` | Immutable commit tree | First parent, or the empty tree for a root commit | `direct` |
+
+An explicit base other than `HEAD` defaults to `merge-base` for worktree/index.
+Changing the base never changes `content_source`. Endpoints are resolved once
+to OIDs before the diff runs.
+
+A successful comparison returns:
+
+```lua
+{
+  repository = <descriptor>,
+  comparison = {
+    content_source = "worktree",
+    base_ref = "HEAD" | nil,
+    base_oid = "<resolved old-side OID>",
+    head_oid = "<HEAD or reviewed commit OID; nil when unborn>",
+    policy = "direct" | "merge-base",
+  },
+  files = { <file descriptors> },
+  summary = { files, hunks, additions, deletions, unsupported },
+}
+```
+
+The empty-tree OID is used for unborn/parentless baselines. Missing objects
+return `missing_object`; no lazy fetch is attempted.
+
+### 8.3 File, hunk, and row descriptors
+
+Each file descriptor contains:
+
+```lua
+{
+  id = "f_<short hash>",
+  status = "added" | "deleted" | "modified" | "renamed" | "copied"
+        | "type_changed" | "conflicted" | "untracked",
+  kind = "text" | "binary" | "submodule" | "symlink" | "special",
+  path_old = "src/old.lua",       -- nil for additions/untracked
+  path_new = "src/new.lua",       -- nil for deletions
+  display_path = "src/new.lua",
+  old_mode = "100644",            -- nil when the old side has no file
+  new_mode = "100755",
+  old_version = "git:<oid>",      -- nil when absent
+  new_version = "sha256:<hash>",  -- worktree/untracked, or "git:<oid>" for index/commit
+  mode_only = false,
+  unsupported = nil,              -- reason string, see below
+  hunks = { <hunk descriptors> },
+}
+```
+
+Support reasons are `binary`, `submodule`, `conflict`, `unsafe_symlink`,
+`unreadable`, and `unsupported_type`. Unsupported entries are retained with
+metadata (never silently dropped) and expose no hunks, so later tickets cannot
+apply a suggestion to them.
+
+Hunk descriptors carry `id`, `old_start`, `old_count`, `new_start`,
+`new_count`, `heading`, and `rows`. Rows use the product row-map fields:
+`kind` (`context|addition|deletion`), `text`, `path_old`, `path_new`,
+`old_line`, `new_line`, `old_version`, `new_version`, and `hunk_id`. Row numbers
+are source coordinates, not display row numbers.
+
+### 8.4 Asynchronous Git invocation
+
+`git.exec({ cwd, args, env?, timeout? }, callback)` runs `git` with:
+
+- an argument array and explicit working directory;
+- `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`,
+  `GIT_PAGER=cat`, and `LC_ALL=C`;
+- completion delivered in main-loop context with exactly-once semantics;
+- a cancellable handle that returns `cancelled` once and kills the process.
+
+Diff commands use `--no-ext-diff`, `--no-textconv`, `--find-renames`, and
+`--ignore-submodules=none`. Path metadata comes from NUL-delimited raw output;
+patch hunks are parsed independently. External diff/textconv drivers and
+network entry points never run during offline comparisons.
+
+## 9. Persistence and network boundaries
 
 - Persisted original evidence and immutable revisions are never overwritten by
   a UI refresh.
@@ -164,7 +299,7 @@ does not create UI just to mutate a thread.
 EFW-001 intentionally creates no storage. `require("review")` and
 `review.setup()` register `:Review` only.
 
-## 9. Editor lifecycle
+## 10. Editor lifecycle
 
 `require("review").setup(opts)`:
 
@@ -180,7 +315,7 @@ setup raises and leaves the previous valid configuration intact.
 All feature actions currently return a `not_implemented` result with
 `details.action`; they do not pretend to succeed.
 
-## 10. Headless harness
+## 11. Headless harness
 
 Run from any current directory:
 
