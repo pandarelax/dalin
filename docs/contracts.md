@@ -89,6 +89,7 @@ Stable codes established here:
 | `bundle_hash_mismatch` | Portable bundle content hash does not match its payload. |
 | `migration_failed` | An explicit schema migration step failed; the previous document remains. |
 | `limit_exceeded` | Configured scan/snapshot/render limit would be exceeded. |
+| `branch_not_pushed` | PR creation head branch is missing/diverged remotely; push explicitly first. |
 | `reconciliation_required` | Uncertain in-flight operation needs explicit reconciliation. |
 | `authorization_required` | Provider write invoked without an authorized publish context. |
 | `id_family_mismatch` | REST/GraphQL identity families were mixed incorrectly. |
@@ -1569,6 +1570,35 @@ parsers accept explicit `max_bytes`/`max_lines`/`max_files` options with the sam
 error. Existing async operations remain cancellable; a cancelled store
 transaction returns `cancelled` and never invokes its mutation. Pending timer/job
 handles are stopped by the cancellation path.
+
+### 12.23 Explicit PR creation from pushed branches
+
+Established by EFW-037 in `pr_create.lua` and
+`providers/github.resolve_repository`.
+
+`:Review pr-create --base <ref> --head <branch> [--title <text>] [--body
+<text>] [--draft-pr] [--remote <name>|--hostname/--owner/--repo]` resolves an
+explicit/derived GitHub destination, reads the remote head branch, and compares
+it with the local branch when present. A missing or diverged remote branch
+returns `branch_not_pushed` with the explicit `git push -u <remote> <branch>`
+step and sends no push/creation mutation. Missing base/head/title are rejected
+before provider reads. Ambiguous remotes return `repository_ambiguous`.
+
+`pr_create.prepare` produces a preview containing destination/base/head/title/
+body/draft plus the exact creation payload; the title/body composer and preview
+buffer (`s` create, `q` cancel) never use session notes as the PR body.
+Cancelling either surface creates nothing and leaves local review untouched.
+`--draft-pr` only sets the provider `draft` flag; it is unrelated to pending
+review semantics.
+
+`pr_create.create` records a `pr-creations/<request-id>.json` intent before the
+POST. Acknowledged creations are idempotent; a lost/uncertain response returns
+`reconciliation_required` and a later retry cannot POST again until explicit
+reconciliation. `reconcile_creation` can accept a locator or read the provider's
+PR list for an unambiguous head/base/title match; zero/multiple matches stay
+unresolved. Successful creation returns the standard PR locator only and never
+publishes review feedback, runs GraphQL review mutations, pushes, or changes the
+local checkout.
 
 ## 13. Headless harness
 

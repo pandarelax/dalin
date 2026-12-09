@@ -147,7 +147,7 @@ return {
         ctx.eq(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)[3], "manually changed", "stale apply unchanged")
 
         ctx.truthy(require("review.commands").dispatch("publish").ok, "publish preview is registered")
-        ctx.eq(require("review.commands").dispatch("pr-create").error.code, "not_implemented")
+        ctx.eq(require("review.commands").dispatch("toggle").error.code, "not_implemented")
 
         lifecycle.disable()
         lifecycle.close()

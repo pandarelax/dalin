@@ -173,6 +173,61 @@ function M.resolve(opts, callback)
   end)
 end
 
+-- Resolve a repository destination without requiring a PR number. Used by
+-- explicit PR creation, where the destination and branches are supplied.
+function M.resolve_repository(opts, callback)
+  opts = opts or {}
+  if opts.hostname and opts.owner and opts.repo then
+    callback(contracts.ok({
+      hostname = opts.hostname,
+      owner = opts.owner,
+      repo = opts.repo,
+      source = "explicit",
+    }))
+    return nil
+  end
+  return git.exec({
+    cwd = opts.cwd or vim.fn.getcwd(),
+    args = { "remote", "-v" },
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    local locators = M.remote_locators(result.value.stdout)
+    local locator, source = choose(locators, opts.remote)
+    if locator == nil and source == "ambiguous" then
+      local candidates = {}
+      for name, value in pairs(locators) do
+        candidates[#candidates + 1] = {
+          remote = name,
+          hostname = value.hostname,
+          owner = value.owner,
+          repo = value.repo,
+        }
+      end
+      callback(contracts.err("repository_ambiguous", "multiple remotes require --remote or explicit destination", {
+        candidates = candidates,
+      }))
+      return
+    end
+    if locator == nil then
+      callback(contracts.err("repository_unresolved", "could not resolve a GitHub repository", {
+        cwd = opts.cwd,
+      }))
+      return
+    end
+    callback(contracts.ok({
+      hostname = opts.hostname or locator.hostname,
+      owner = opts.owner or locator.owner,
+      repo = opts.repo or locator.repo,
+      source = source,
+      remote = locator.remote,
+      url = locator.url,
+    }))
+  end)
+end
+
 local function fetch_ref(repository, url, sha, ref, callback)
   git.exec({
     cwd = repository.root,

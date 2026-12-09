@@ -35,6 +35,7 @@ function M.setup(opts)
   require("review.local").register_commands()
   require("review.pr").register_commands(commands)
   require("review.publication").register_commands(commands)
+  require("review.pr_create").register_commands(commands)
   return contracts.ok(vim.deepcopy(state.config))
 end
 

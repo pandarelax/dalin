@@ -78,6 +78,11 @@ local VALUE_FLAGS = {
   ["node-id"] = true,
   ["remote-id"] = true,
   ["evidence"] = true,
+  ["title"] = true,
+  ["remote"] = true,
+  ["hostname"] = true,
+  ["owner"] = true,
+  ["repo"] = true,
 }
 
 local BOOLEAN_FLAGS = {
