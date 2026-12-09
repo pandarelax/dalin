@@ -34,6 +34,19 @@ M.ERROR_CODES = {
   source_modified = "source_modified",
   provider_ineligible = "provider_ineligible",
   unsupported_schema = "unsupported_schema",
+  invalid_schema = "invalid_schema",
+  duplicate_id = "duplicate_id",
+  invalid_snapshot = "invalid_snapshot",
+  snapshot_mismatch = "snapshot_mismatch",
+  unavailable_snapshot = "unavailable_snapshot",
+  unknown_snapshot = "unknown_snapshot",
+  snapshot_read_failed = "snapshot_read_failed",
+  not_a_worktree = "not_a_worktree",
+  missing_object = "missing_object",
+  git_failed = "git_failed",
+  git_timeout = "git_timeout",
+  git_parse_failed = "git_parse_failed",
+  cancelled = "cancelled",
 }
 
 M.ACTOR_KINDS = { human = true, agent = true }

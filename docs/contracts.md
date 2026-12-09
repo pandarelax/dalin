@@ -45,6 +45,13 @@ Stable codes established here:
 | `source_modified` | Content changed after it was inspected. |
 | `provider_ineligible` | Feedback cannot be published inline for this provider. |
 | `unsupported_schema` | Persisted schema is newer than the reader supports. |
+| `invalid_schema` | Document shape, field, or timestamp violates schema v1. |
+| `duplicate_id` | A stable ID appears more than once in one document. |
+| `invalid_snapshot` | Snapshot descriptor is incomplete or malformed. |
+| `snapshot_mismatch` | Snapshot bytes or metadata do not match their identity/evidence. |
+| `unavailable_snapshot` | Snapshot content is intentionally unavailable. |
+| `unknown_snapshot` | Snapshot object is not present in a store. |
+| `snapshot_read_failed` | File or buffer snapshot capture failed. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -285,7 +292,103 @@ Diff commands use `--no-ext-diff`, `--no-textconv`, `--find-renames`, and
 patch hunks are parsed independently. External diff/textconv drivers and
 network entry points never run during offline comparisons.
 
-## 9. Persistence and network boundaries
+## 9. Schema v1, IDs, and snapshots
+
+Established by EFW-003 in `lua/review/schema.lua`, `lua/review/id.lua`, and
+`lua/review/snapshot.lua`.
+
+### 9.1 IDs
+
+Local IDs use `<prefix>_<32 hex>` from SHA-256 over high-resolution time,
+process identity, a process-local counter, and 16 bytes of operating-system
+entropy. Prefixes:
+
+| Entity | Prefix |
+| --- | --- |
+| session | `s_` |
+| revision | `r_` |
+| thread | `t_` |
+| comment | `c_` |
+| addressed report | `a_` |
+| publication attempt | `p_` |
+| publication operation | `o_` |
+
+Remote IDs are opaque strings. Numeric REST IDs must be passed as strings when
+they exceed 2^53; `schema.remote_id` rejects unsafe numeric input instead of
+silently losing precision.
+
+### 9.2 Snapshot descriptor
+
+A content-addressed snapshot carries raw bytes, identity, and text metadata:
+
+```lua
+{
+  id = "sha256:<hash>",
+  hash = "<lowercase sha256>",
+  size = 42,
+  source = "worktree" | "index" | "commit" | "buffer" | "remote" | "other",
+  path = "src/parser.lua",             -- optional
+  availability = "saved" | "buffer_only" | "snapshot_only" | "unavailable",
+  bytes = "<raw bytes>",
+  text = {
+    size, empty, binary, eol, mixed_eol, final_newline, line_count,
+  },
+  evidence = nil,                       -- required when unavailable
+}
+```
+
+`text.eol` is `"\n"`, `"\r\n"`, `"\r"`, or nil. `final_newline` distinguishes
+`"a"` from `"a\n"`; `empty` distinguishes `""` from `"\n"`; `line_count` counts
+logical lines. `snapshot.from_bytes`/`from_text`, `read_file`, and `read_buffer`
+produce descriptors. `to_bytes` round-trips available content and returns
+`unavailable_snapshot` for evidence-only descriptors. `memory_store()` stores
+identical content once and returns it by ID.
+
+Unavailable remote originals keep `availability = "unavailable"` and an
+`evidence` table (diff/context) instead of fabricating a full snapshot.
+
+Validation recomputes hash and text metadata; altered bytes or metadata return
+`snapshot_mismatch`.
+
+### 9.3 Session document
+
+`schema.new_session`, `new_revision`, `new_thread`, `new_comment`, `new_report`,
+and `new_publication_attempt` validate before returning
+`{ ok = true, value = document }`.
+
+Schema v1 requires:
+
+- `schema = 1`, non-negative `generation`, stable IDs, UTC RFC 3339 timestamps.
+- `source` validated by `contracts.source`, plus a matching `comparison`
+  content source and resolved endpoint fields.
+- append-only `revisions` and `current_revision_id`.
+- thread anchors with immutable `original` evidence and derived `current`
+  resolution.
+- `threads`, `reviewed`, `publication_attempts`, `remote_activity`,
+  `owned_resources`, and `undo` containers.
+
+Independent dimensions remain independent:
+
+- resolution: `open`/`resolved`
+- current anchor state: `exact`/`mapped`/`ambiguous`/`missing`/`outdated`
+- availability: `saved`/`buffer_only`/`snapshot_only`/`unavailable`
+- agent disposition: `addressed`/`needs_clarification`/`declined`
+- comment visibility: `local`/`remote`
+- publication state: `planned`/`in_flight`/`acknowledged`/`uncertain`/`failed`
+
+A resolved thread may also be outdated. A remote thread may contain local
+replies. Missing/outdated non-file anchors may omit current coordinates.
+
+File anchors use null line fields; line/range/hunk anchors use one-based
+inclusive ranges. Line/range/hunk originals require `selected_lines` whose count
+matches the range. Supplying snapshot bytes to `validate_anchor` verifies the
+hash and selected lines, returning `snapshot_mismatch` on alteration.
+
+Duplicate IDs, unsupported schema versions, malformed ranges, bad timestamps,
+and unknown revision references return structured errors (`duplicate_id`,
+`unsupported_schema`, `invalid_range`, `invalid_schema`, etc.).
+
+## 10. Persistence and network boundaries
 
 - Persisted original evidence and immutable revisions are never overwritten by
   a UI refresh.
@@ -299,7 +402,7 @@ network entry points never run during offline comparisons.
 EFW-001 intentionally creates no storage. `require("review")` and
 `review.setup()` register `:Review` only.
 
-## 10. Editor lifecycle
+## 11. Editor lifecycle
 
 `require("review").setup(opts)`:
 
@@ -315,7 +418,7 @@ setup raises and leaves the previous valid configuration intact.
 All feature actions currently return a `not_implemented` result with
 `details.action`; they do not pretend to succeed.
 
-## 11. Headless harness
+## 12. Headless harness
 
 Run from any current directory:
 
