@@ -6,6 +6,7 @@ local composer = require("review.ui.composer")
 local contracts = require("review.contracts")
 local git = require("review.git")
 local lifecycle = require("review.lifecycle")
+local local_review = require("review.local")
 local session = require("review.session")
 local snapshot = require("review.snapshot")
 local store = require("review.store")
@@ -454,6 +455,45 @@ return {
         end)
         ctx.eq(selected.id, first_entry.id, "single thread selected directly")
         thread_view.close(bufnr)
+      end)
+    end,
+  },
+
+  {
+    name = "native comment command composer submits the string body exactly once",
+    tags = { "EFW-009", "M1" },
+    run = function(ctx)
+      with_cleanup(function(defer)
+        local repo, _, document, root = new_fixture(ctx, "efw009-native-comment", {
+          ["a.txt"] = { "one", "two", "three" },
+        })
+        defer(repo.cleanup)
+        defer(function()
+          lifecycle.disable()
+        end)
+        vim.cmd.edit(repo.path("a.txt"))
+        vim.api.nvim_win_set_cursor(0, { 2, 0 })
+        local pending = local_review.comment({
+          cwd = repo.dir,
+          range = { start_line = 2, end_line = 2 },
+        }, function() end)
+        ctx.truthy(pending, "comment command starts")
+        ctx.wait_for(function()
+          return composer.is_composer(vim.api.nvim_get_current_buf())
+        end, 5000, "floating composer opens")
+        local bufnr = vim.api.nvim_get_current_buf()
+        composer.set_body(bufnr, "native comment body")
+        composer.save(bufnr)
+        ctx.truthy(
+          vim.wait(20000, function()
+            local entries = api.entries({ session = document.id, storage_root = root })
+            return entries.ok and entries.value.count == 1
+          end, 10),
+          "native comment is persisted"
+        )
+        local entry = api.entries({ session = document.id, storage_root = root }).value.entries[1]
+        ctx.eq(entry.comments[1].body, "native comment body")
+        ctx.eq(type(entry.comments[1].body), "string", "body is submitted as a string, not lines")
       end)
     end,
   },

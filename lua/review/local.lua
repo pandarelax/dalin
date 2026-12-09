@@ -256,8 +256,8 @@ function M.comment(opts, callback)
       context = opts.context or {},
       body = "",
       on_submit = function(body, done)
-      submit(vim.split(body, "\n", { plain = true }), done)
-    end,
+        submit(body, done)
+      end,
     })
     callback(contracts.ok({ pending = true }))
   end)
