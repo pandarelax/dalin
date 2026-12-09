@@ -312,6 +312,7 @@ entropy. Prefixes:
 | addressed report | `a_` |
 | publication attempt | `p_` |
 | publication operation | `o_` |
+| lock owner token | `l_` |
 
 Remote IDs are opaque strings. Numeric REST IDs must be passed as strings when
 they exceed 2^53; `schema.remote_id` rejects unsafe numeric input instead of
@@ -366,6 +367,8 @@ Schema v1 requires:
   resolution.
 - `threads`, `reviewed`, `publication_attempts`, `remote_activity`,
   `owned_resources`, and `undo` containers.
+- optional `applied_requests` entries `{ generation, at, result? }` used by the
+  store for retry deduplication.
 
 Independent dimensions remain independent:
 
@@ -401,6 +404,62 @@ and unknown revision references return structured errors (`duplicate_id`,
 
 EFW-001 intentionally creates no storage. `require("review")` and
 `review.setup()` register `:Review` only.
+
+### 10.1 Store transactions
+
+Established by EFW-004 in `lua/review/store.lua`.
+
+Layout is rooted at `storage.root` or `<repository.common_dir>/review`:
+
+```text
+sessions/<session-id>/state.json
+objects/sha256/<hash>
+lock/owner.json
+```
+
+Root resolution is lazy and absolute. Read-only APIs
+(`read_session`, `list_sessions`, `read_object`, `lock_status`) never lock and
+never create files.
+
+`store.transaction(spec, callback)` returns a cancellation handle and invokes
+the callback exactly once:
+
+```lua
+{
+  storage_root = "<absolute>" | repository = { common_dir = "..." },
+  session_id = "s_...",
+  initial_document = <optional schema-v1 document for creation>,
+  expected_generation = <optional integer>,
+  request_id = "<optional retry-deduplication ID>",
+  timeout_ms = 5000,
+  mutate = function(document_copy, ctx) -> Result<{ document = new_document, value = ... }> end,
+}
+```
+
+Transaction guarantees:
+
+- Acquire `<root>/lock` atomically, with a bounded asynchronous wait (default
+  5s, 25ms poll). Lock ownership records token/pid/hostname/time.
+- Reread the latest state inside the lock; apply the transform to a deep copy.
+- Reject `expected_generation` mismatches with `conflict` and no write.
+- A repeated `request_id` returns the stored generation/result with
+  `duplicate = true`; it never runs the transform again.
+- Immutable objects write first via `ctx.put_object(snapshot)`; then the new
+  document is encoded to a unique same-directory temp file, flushed, fsynced,
+  atomically renamed, and the directory fsynced where supported.
+- Generation increments only on a committed mutation.
+- Lock release verifies the owner token. An unrelated process cannot release or
+  steal it. Age alone never proves abandonment; `lock_status` reports
+  `abandoned = "unknown"`.
+- On pre-commit failure the previous `state.json` remains complete and temp
+  files are removed. If failure occurs after the rename, the callback reports a
+  committed result with warnings so callers do not blindly duplicate work.
+- Fault-injection boundaries: `before_object_write`, `after_object_write`,
+  `before_state_write`, `after_state_write`, `before_fsync`, `after_fsync`,
+  `before_rename`, `after_rename`, `before_lock_release`,
+  `after_lock_release` (set with `store.set_fault_hook`).
+
+No network operation ever runs under the store lock.
 
 ## 11. Editor lifecycle
 

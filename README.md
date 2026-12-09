@@ -3,8 +3,8 @@
 Native code review and conversations for Neovim. The plugin is under active
 implementation; this checkout currently contains the EFW-001 bootstrap
 (entry points, shared contracts, and the headless test harness), the EFW-002
-offline Git repository/comparison layer, and the EFW-003 schema/ID/snapshot
-foundation.
+offline Git repository/comparison layer, the EFW-003 schema/ID/snapshot
+foundation, and the EFW-004 atomic session store.
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)

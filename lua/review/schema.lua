@@ -864,6 +864,25 @@ function M.validate_session(doc, opts)
       return invalid("reviewed", "reviewed fingerprints must map strings to tables")
     end
   end
+  if doc.applied_requests ~= nil then
+    if type(doc.applied_requests) ~= "table" then
+      return invalid("applied_requests", "session.applied_requests must be a table")
+    end
+    for request_id, entry in pairs(doc.applied_requests) do
+      if type(request_id) ~= "string" or request_id == "" or type(entry) ~= "table" then
+        return invalid("applied_requests", "applied_requests must map request IDs to entries")
+      end
+      if type(entry.generation) ~= "number"
+        or entry.generation ~= math.floor(entry.generation)
+        or entry.generation < 0
+      then
+        return invalid("applied_requests.generation", "applied request generation must be a non-negative integer")
+      end
+      if validate_timestamp(entry.at, "applied_requests.at") then
+        return invalid("applied_requests.at", "applied request time must be a UTC RFC 3339 timestamp")
+      end
+    end
+  end
   for _, field in ipairs({ "remote_activity", "owned_resources", "undo" }) do
     if type(doc[field]) ~= "table" then
       return invalid(field, "session." .. field .. " must be a table")
@@ -984,6 +1003,7 @@ function M.new_session(fields)
     current_revision_id = fields.current_revision_id,
     threads = fields.threads or {},
     reviewed = fields.reviewed or {},
+    applied_requests = fields.applied_requests or {},
     publication_attempts = fields.publication_attempts or {},
     remote_activity = fields.remote_activity or {},
     owned_resources = fields.owned_resources or {},
