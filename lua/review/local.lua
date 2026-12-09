@@ -596,8 +596,18 @@ end
 function M.export_feedback(opts, callback)
   opts = opts or {}
   if opts.bundle then
-    callback(contracts.not_implemented("export --bundle", "EFW-034"))
-    return nil
+    return with_context(opts, function(context)
+      if not context.ok then
+        callback(context)
+        return
+      end
+      callback(require("review.export.bundle").write({
+        session = context.value.session.id,
+        storage_root = context.value.root,
+        repository = context.value.repository,
+        out = opts.out,
+      }))
+    end)
   end
   return with_context(opts, function(context)
     if not context.ok then
@@ -617,6 +627,35 @@ function M.export_feedback(opts, callback)
       disposition = opts.disposition,
     })
     callback(result)
+  end)
+end
+
+function M.restore_bundle(opts, callback)
+  opts = opts or {}
+  if opts.bundle_path == nil and opts.bundle == nil then
+    callback(contracts.err("invalid_request", "restore requires a bundle path"))
+    return nil
+  end
+  local function restore(repository)
+    require("review.export.bundle").restore({
+      path = opts.bundle_path,
+      bundle = type(opts.bundle) == "table" and opts.bundle or nil,
+      repository = repository,
+      storage_root = opts.storage_root,
+      session_id = opts.session_id,
+      merge = opts.merge == true,
+    }, callback)
+  end
+  if opts.repository ~= nil then
+    restore(opts.repository)
+    return nil
+  end
+  return git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
+    if not found.ok then
+      callback(found)
+      return
+    end
+    restore(found.value)
   end)
 end
 
@@ -667,6 +706,18 @@ function M.register_commands()
   commands.register("export", async_handler("export_feedback"))
   commands.register("suggest", async_handler("suggest"))
   commands.register("apply", async_handler("apply_suggestion"))
+  commands.register("restore", {
+    run = function(parsed)
+      M.restore_bundle({
+        cwd = vim.fn.getcwd(),
+        bundle_path = parsed.positionals[1] or parsed.flags.bundle_path,
+        storage_root = parsed.flags["storage-root"],
+        session_id = parsed.flags.session,
+        merge = parsed.flags.merge == true,
+      }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
 end
 
 return M

@@ -42,6 +42,7 @@ local VALUE_FLAGS = {
   revision = true,
   hash = true,
   resolution = true,
+  out = true,
 }
 
 local BOOLEAN_FLAGS = {
@@ -49,6 +50,8 @@ local BOOLEAN_FLAGS = {
   md = true,
   ["include-resolved"] = true,
   ["include-deleted"] = true,
+  bundle = true,
+  merge = true,
 }
 
 local function parse(argv)
@@ -413,6 +416,14 @@ function COMMANDS.export(parsed)
   if not context.ok then
     return context
   end
+  if parsed.flags.bundle then
+    return require("review.export.bundle").write({
+      session = context.value.session.id,
+      storage_root = context.value.root,
+      repository = context.value.repository,
+      out = parsed.flags.out,
+    })
+  end
   return api.export({
     session = context.value.session.id,
     storage_root = context.value.root,
@@ -420,6 +431,30 @@ function COMMANDS.export(parsed)
     include_deleted = parsed.flags["include-deleted"] == true,
     path = parsed.flags.path,
   })
+end
+
+function COMMANDS.restore(parsed)
+  local path = parsed.positionals[2]
+  if path == nil then
+    return contracts.err("invalid_request", "restore requires a bundle path")
+  end
+  local repository = nil
+  if parsed.flags.repo ~= nil or parsed.flags["storage-root"] == nil then
+    local discovered = discover(parsed.flags)
+    if not discovered.ok then
+      return discovered
+    end
+    repository = discovered.value
+  end
+  return run_async(function(spec, done)
+    return require("review.export.bundle").restore(spec, done)
+  end, {
+    path = path,
+    repository = repository,
+    storage_root = parsed.flags["storage-root"],
+    session_id = parsed.flags.session,
+    merge = parsed.flags.merge == true,
+  }, 30000)
 end
 
 local function emit(value, flags)
@@ -456,7 +491,10 @@ function M.main(argv)
     return 1
   end
   if command == "export" then
-    if parsed.flags.md then
+    if parsed.flags.bundle then
+      io.stdout:write(vim.json.encode({ ok = true, value = result.value }))
+      io.stdout:write("\n")
+    elseif parsed.flags.md then
       io.stdout:write(result.value.markdown)
       if result.value.markdown:sub(-1) ~= "\n" then
         io.stdout:write("\n")

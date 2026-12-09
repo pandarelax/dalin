@@ -102,6 +102,7 @@ local BOOLEAN_FLAGS = {
   ["resume"] = true,
   ["rebind"] = true,
   ["recover"] = true,
+  ["merge"] = true,
 }
 
 local HANDLERS = {}

@@ -85,6 +85,8 @@ Stable codes established here:
 | `attempt_not_found` | Publication attempt/journal entry does not exist. |
 | `operation_not_found` | Publication operation does not exist. |
 | `pending_review_exists` | An existing owned pending review requires explicit reuse or new creation. |
+| `invalid_bundle` | Portable bundle schema, path, object, or identity validation failed. |
+| `bundle_hash_mismatch` | Portable bundle content hash does not match its payload. |
 | `reconciliation_required` | Uncertain in-flight operation needs explicit reconciliation. |
 | `authorization_required` | Provider write invoked without an authorized publish context. |
 | `id_family_mismatch` | REST/GraphQL identity families were mixed incorrectly. |
@@ -1475,6 +1477,35 @@ reconcile-before-retry flow, and pending creation/submission without
 checkout remain untouched: no commit, push, checkout, PR retarget, or implicit
 cleanup occurs. These are deterministic fake-provider tests; live-provider
 smoke verification remains a separate release-ticket activity.
+
+### 12.20 Portable bundles and validated restoration
+
+Established by EFW-034 in `export/bundle.lua`.
+
+`efiew.bundle/1` contains source identity, a portable session document,
+referenced snapshot objects (`base64`), and a canonical `content_hash`.
+Export strips absolute checkout roots/owned worktree paths, validates every
+repository-relative path, collects snapshot IDs from revisions, anchors,
+amendments, suggestions, applications, report hashes, and reviewed fingerprints,
+and fails with `missing_object` rather than silently omitting referenced
+evidence. `:Review export --bundle --out <path>` and
+`review-notes export --bundle --out <path>` write it.
+
+`restore` validates schema, session schema, IDs, safe paths, object hashes, all
+referenced objects, and the content hash before any session state is written.
+Objects are stored first; the session state is committed last through the normal
+atomic store transaction. Failures leave no new session state and only harmless
+unreferenced objects.
+
+Default restoration targets a stable distinct session identity derived from the
+bundle content hash. A local bundle requires the destination repository so its
+old checkout ID can be explicitly mapped to the new checkout; no binding is
+created implicitly and no provider write is possible. `merge=true` is permitted
+only for the same source identity and non-conflicting overlapping
+revision/thread/attempt/reviewed/undo IDs; conflicts return `conflict` without
+touching the destination. Results include the source→target session/checkout
+mapping and object count. `:Review restore <bundle> [--merge]` and
+`review-notes restore <bundle>` expose the same validation.
 
 ## 13. Headless harness
 
