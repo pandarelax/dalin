@@ -1613,8 +1613,7 @@ Established by EFW-038 in `render/preview.lua`, `render/extmarks.lua`, and
 `preview.render(buffer, entries, {expanded_ids?, max_lines?})` consumes only
 normalized API entries. It skips deleted, ambiguous/missing/unmapped,
 unavailable, and (unless enabled) resolved entries. Virtual text/line cards show
-type/path/line, resolution, anchor confidence, disposition, bounded comment
-bodies, and report counts. Full multi-line bodies appear only for expanded
+the comment body only (author-prefixed), without a location/type header. Full multi-line bodies appear only for expanded
 thread IDs; ASCII output is used throughout. `config.limits.render_lines` bounds
 the total card lines and the result reports `truncated=true` instead of silently
 claiming completeness.

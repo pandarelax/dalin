@@ -168,7 +168,7 @@ return {
         end, expanded_lines[1][4].virt_lines), "\n")
         ctx.match(expanded_text, "second")
         ctx.match(expanded_text, "third")
-        ctx.match(expanded_text, "reports: 1")
+        ctx.falsy(expanded_text:find("issue", 1, true), "header/location is not shown in the card")
         ctx.eq(vim.api.nvim_buf_get_changedtick(bufnr), changedtick, "source bytes untouched")
         ctx.eq(#vim.fn.undotree().entries, undo_before, "undo state untouched")
         ctx.eq(vim.api.nvim_win_get_cursor(0)[1], 3, "cursor preserved")

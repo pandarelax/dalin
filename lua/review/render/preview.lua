@@ -114,30 +114,23 @@ local function first_line(text)
 end
 
 local function card_lines(entry, expanded)
-  local header = ("%s %s%s [%s]"):format(
-    entry.type or "issue",
-    entry.path or "?",
-    entry.start_line and (":" .. entry.start_line) or "",
-    entry.resolution or "open"
-  )
-  local meta = ("  %s/%s%s"):format(
-    entry.scope or "line",
-    entry.anchor_state or "?",
-    entry.disposition and (" · " .. entry.disposition) or ""
-  )
-  local lines = { header, meta }
+  local lines = {}
   for _, comment in ipairs(entry.comments or {}) do
     if not comment.deleted then
       local body = expanded and vim.split(comment.body or "", "\n", { plain = true })
         or { first_line(comment.body) }
-      local name = comment.author and comment.author.name or "author"
+      local name = comment.author and comment.author.name or "comment"
       for index, line in ipairs(body) do
-        lines[#lines + 1] = ("  %s%s: %s"):format(name, index == 1 and "" or "…", line)
+        lines[#lines + 1] = ("%s%s: %s"):format(name, index == 1 and "" or "…", line)
       end
     end
   end
-  if #(entry.reports or {}) > 0 then
-    lines[#lines + 1] = ("  reports: %d"):format(#entry.reports)
+  if #lines == 0 then
+    lines[1] = first_line(("%s %s%s"):format(
+      entry.type or "issue",
+      entry.path or "?",
+      entry.start_line and (":" .. entry.start_line) or ""
+    ))
   end
   return lines
 end

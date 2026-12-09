@@ -192,8 +192,8 @@ resources are protected with reasons; execution rechecks state before removal.
 10. PREVIEWS, TOGGLES, AND OPTIONAL SNACKS                      *efiew-ui*
 
 Preview modes: virtual_lines (default), virtual_text, off. Cards render from
-normalized entries only and show original/current uncertainty, disposition,
-comments, reports, and resolution. Full bodies appear for expanded IDs; configured
+normalized entries only and show author-prefixed comment bodies without a
+location/type header. Full bodies appear for expanded IDs; configured
 render_lines bounds the total. Signs and resolved visibility toggle independently.
 Disable clears preview/sign namespaces and owned pickers.
 
