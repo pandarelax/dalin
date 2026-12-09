@@ -3,7 +3,7 @@
 
 local api = require("review.api")
 local lifecycle = require("review.lifecycle")
-local picker = require("review.pickers.vim_ui")
+local picker = require("review.pickers")
 local thread_view = require("review.ui.thread")
 
 local M = {}

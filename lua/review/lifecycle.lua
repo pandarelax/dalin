@@ -359,6 +359,7 @@ function M.disable()
   clear_namespaces()
   pcall(require("review.render.extmarks").clear_all)
   pcall(require("review.render.preview").clear_all)
+  pcall(require("review.pickers").close_all)
   close_windows()
   close_buffers()
 

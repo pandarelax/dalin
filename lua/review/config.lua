@@ -5,6 +5,7 @@ local contracts = require("review.contracts")
 local M = {}
 
 local PREVIEW_MODES = { off = true, virtual_text = true, virtual_lines = true }
+local PICKER_ADAPTERS = { native = true, snacks = true }
 
 local defaults = {
   storage = {
@@ -13,6 +14,7 @@ local defaults = {
   ui = {
     signs = true,
     preview = "off",
+    picker = "native",
   },
   actor = {
     name = "reviewer",
@@ -57,6 +59,9 @@ local function validate(candidate)
       preview = candidate.ui.preview,
     })
   end
+  if not PICKER_ADAPTERS[candidate.ui.picker] then
+    return invalid("ui.picker must be 'native' or 'snacks'", { picker = candidate.ui.picker })
+  end
 
   local actor = contracts.actor(candidate.actor)
   if not actor.ok then
@@ -77,7 +82,7 @@ local function validate(candidate)
 
   return contracts.ok({
     storage = { root = candidate.storage.root },
-    ui = { signs = candidate.ui.signs, preview = candidate.ui.preview },
+    ui = { signs = candidate.ui.signs, preview = candidate.ui.preview, picker = candidate.ui.picker },
     actor = actor.value,
     limits = limits,
   })

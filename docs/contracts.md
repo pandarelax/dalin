@@ -1624,6 +1624,28 @@ undo state, cursor position, window options, or a user's custom statuscolumn.
 default and the full native workflow works with all previews disabled; manual
 narrow/wrapped-window visual checks remain a release-checklist activity.
 
+### 12.25 Optional Snacks picker adapter
+
+Established by EFW-039 in `pickers/init.lua` and `pickers/snacks.lua`.
+
+`ui.picker` is `native` (default) or `snacks`. Setup never requires Snacks and
+creates no picker resources. `pickers.select(items, opts, on_select)` lazily
+loads the Snacks adapter only for a picker action that requests it; unavailable
+or incompatible `snacks.picker.pick` falls back to `vim.ui.select` and returns
+`fallback_reason={code="picker_unavailable", message="…"}` for explicit
+explanation. Native selection remains fully functional with the dependency
+absent.
+
+`pickers.items(entries, filters)` filters the same normalized entry fields as
+the builtin surfaces (`resolution`, `path`, `type`, `draft_only`) and exposes
+identity/text/domain entry, enabled/disabled action sets, and a source-aware
+`target={path,line}`. `pickers.actions`/`invoke` route only enabled action IDs
+through caller-supplied domain handlers; disabled actions return `invalid_action`
+with the domain disabled reason, so a picker never bypasses suggestion,
+publication, or lifecycle guards. Picker callbacks only select/invoke; they do
+not write store tables. `pickers.close_all`/`lifecycle.disable()` close owned
+Snacks handles, while native `vim.ui.select` owns no efiew resources.
+
 ## 13. Headless harness
 
 Run from any current directory:
