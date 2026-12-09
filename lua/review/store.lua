@@ -6,6 +6,7 @@
 -- objects first, then replace state.json atomically.
 
 local contracts = require("review.contracts")
+local fs = require("review.fs")
 local ids = require("review.id")
 local schema = require("review.schema")
 local snapshot = require("review.snapshot")
@@ -67,13 +68,7 @@ function M.resolve_root(opts)
   return contracts.ok(root)
 end
 
-local function ensure_dir(path)
-  local created = vim.fn.mkdir(path, "p")
-  if created ~= 1 and vim.fn.isdirectory(path) ~= 1 then
-    return false
-  end
-  return true
-end
+local ensure_dir = fs.ensure_dir
 
 local function session_dir(root, session_id)
   return root .. "/sessions/" .. session_id
@@ -99,19 +94,7 @@ local function owner_path(root)
   return lock_dir(root) .. "/owner.json"
 end
 
-local function read_file_bytes(path)
-  local fd, open_error = vim.uv.fs_open(path, "r", 438)
-  if not fd then
-    return nil, tostring(open_error)
-  end
-  local stat = vim.uv.fs_fstat(fd)
-  local bytes = ""
-  if stat and stat.size and stat.size > 0 then
-    bytes = vim.uv.fs_read(fd, stat.size, 0)
-  end
-  vim.uv.fs_close(fd)
-  return bytes
-end
+local read_file_bytes = fs.read_bytes
 
 local function is_missing_error(error)
   local value = tostring(error or ""):lower()
@@ -130,17 +113,7 @@ local function read_json(path)
   return decoded
 end
 
-local function write_all(fd, data)
-  local offset = 0
-  while offset < #data do
-    local written, write_error = vim.uv.fs_write(fd, data, offset)
-    if not written or written <= 0 then
-      return nil, tostring(write_error or "short write")
-    end
-    offset = offset + written
-  end
-  return true
-end
+local write_all = fs.write_all
 
 function M.read_session(opts)
   opts = opts or {}
@@ -947,6 +920,21 @@ function M.transaction(spec, callback)
     if not valid.ok then
       release_and_finish(valid, false)
       return
+    end
+
+    local descriptors = {}
+    for _, descriptor in ipairs(spec.objects or {}) do
+      descriptors[#descriptors + 1] = descriptor
+    end
+    for _, descriptor in ipairs(payload.objects or {}) do
+      descriptors[#descriptors + 1] = descriptor
+    end
+    for _, descriptor in ipairs(descriptors) do
+      local stored_object = write_object_atomic(root, descriptor, token)
+      if not stored_object.ok then
+        release_and_finish(stored_object, false)
+        return
+      end
     end
 
     local written = write_state_atomic(root, session_id, new_doc, token)

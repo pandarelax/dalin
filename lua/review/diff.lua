@@ -5,6 +5,7 @@
 -- tickets. It never runs Git and never mutates the repository or editor.
 
 local contracts = require("review.contracts")
+local fs = require("review.fs")
 
 local M = {}
 
@@ -43,21 +44,7 @@ local function short_hash(value)
   return vim.fn.sha256(value):sub(1, 16)
 end
 
-local function read_file_bytes(path)
-  local fd = vim.uv.fs_open(path, "r", 438)
-  if not fd then
-    return nil
-  end
-  local stat = vim.uv.fs_fstat(fd)
-  local data = nil
-  if stat and stat.size and stat.size > 0 then
-    data = vim.uv.fs_read(fd, stat.size, 0)
-  else
-    data = ""
-  end
-  vim.uv.fs_close(fd)
-  return data
-end
+local read_file_bytes = fs.read_bytes
 
 local function is_binary_bytes(bytes)
   if bytes == nil then

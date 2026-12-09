@@ -218,6 +218,7 @@ do
       request_id = "lean-probe-anchor",
       anchor = lean.anchor(revision.id, file.id),
       body = "unchanged anchor",
+      snapshots = { [file.id] = file.bytes },
     }, done)
   end)
   if result.ok then

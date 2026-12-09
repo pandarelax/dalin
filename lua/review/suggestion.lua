@@ -70,6 +70,7 @@ function M.capture(opts)
     replacement_lines = vim.deepcopy(opts.replacement_lines),
     availability = opts.buffer and "buffer_only" or "saved",
     path = opts.path,
+    snapshot = source.value,
   })
 end
 
@@ -314,6 +315,8 @@ function M.apply_to_buffer(bufnr, start_line, end_line, replacement_lines)
   return contracts.ok({
     before_hash = before.value.id,
     after_hash = after.value.id,
+    before_snapshot = before.value,
+    after_snapshot = after.value,
     start_line = start_line,
     end_line = end_line,
     replacement_lines = vim.deepcopy(replacement_lines),

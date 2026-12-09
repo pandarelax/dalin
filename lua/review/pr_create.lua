@@ -6,6 +6,7 @@
 
 local composer = require("review.ui.composer")
 local contracts = require("review.contracts")
+local fs = require("review.fs")
 local github = require("review.providers.github")
 local git = require("review.git")
 local ids = require("review.id")
@@ -20,10 +21,11 @@ end
 
 local function read_record(root, request_id)
   local path = record_path(root, request_id)
-  if vim.fn.filereadable(path) ~= 1 then
+  local bytes = fs.read_bytes(path)
+  if bytes == nil then
     return nil
   end
-  local ok, value = pcall(vim.json.decode, table.concat(vim.fn.readfile(path), "\n"))
+  local ok, value = pcall(vim.json.decode, bytes)
   if not ok or type(value) ~= "table" then
     return nil
   end
@@ -31,20 +33,10 @@ local function read_record(root, request_id)
 end
 
 local function write_record(root, record)
-  local directory = root .. "/pr-creations"
-  vim.fn.mkdir(directory, "p")
   local path = record_path(root, record.request_id)
-  local temp = path .. ".tmp." .. ids.new("l")
-  local fd = vim.uv.fs_open(temp, "w", 420)
-  if not fd then
-    return contracts.err("store_io_error", "could not write PR creation record", { path = temp })
-  end
-  vim.uv.fs_write(fd, vim.json.encode(record), 0)
-  vim.uv.fs_close(fd)
-  local renamed = vim.uv.fs_rename(temp, path)
-  if not renamed then
-    vim.uv.fs_unlink(temp)
-    return contracts.err("store_io_error", "could not publish PR creation record", { path = path })
+  local written = fs.write_atomic(path, vim.json.encode(record), { token = ids.new("l") })
+  if not written.ok then
+    return written
   end
   return contracts.ok(record)
 end

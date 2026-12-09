@@ -89,6 +89,60 @@ function M.anchor(revision_id, snapshot_id, opts)
   }
 end
 
+function M.local_session(ctx, repo, opts)
+  opts = opts or {}
+  local repository = M.await(ctx, function(cwd, done)
+    return require("review.git").discover({ cwd = cwd }, done)
+  end, repo.dir).value
+  local file = M.file_snapshot(repo).value
+  local schema = require("review.schema")
+  local store = require("review.store")
+  local session = require("review.session")
+  local revision = schema.new_revision({
+    content_source = "worktree",
+    base_ref = "main",
+    base_oid = repo.head(),
+    head_oid = repo.head(),
+    policy = "direct",
+    files = { { path = "a.txt", side = "content", snapshot_id = file.id } },
+  }).value
+  local document = schema.new_session({
+    name = opts.name or "Lean local session",
+    source = {
+      kind = "local",
+      content_source = "worktree",
+      checkout_id = repository.checkout_id,
+      root = repo.dir,
+    },
+    comparison = {
+      content_source = "worktree",
+      base_ref = "main",
+      base_oid = revision.base_oid,
+      head_oid = revision.head_oid,
+      policy = "direct",
+    },
+    revisions = { revision },
+    current_revision_id = revision.id,
+  }).value
+  local root = store.resolve_root({ repository = repository }).value
+  local stored = M.await(ctx, function(spec, done)
+    return store.transaction(spec, done)
+  end, {
+    storage_root = root,
+    session_id = document.id,
+    initial_document = document,
+    mutate = function(value)
+      return require("review.contracts").ok({ document = value })
+    end,
+  })
+  assert(stored.ok, vim.inspect(stored.error))
+  local selected = M.await(ctx, function(spec, done)
+    return session.select(spec, done)
+  end, { repository = repository, session_id = document.id })
+  assert(selected.ok, vim.inspect(selected.error))
+  return repository, stored.value.document, root, revision, file
+end
+
 function M.fake_transport(handler)
   local calls = { reads = {}, writes = {}, graphql = {} }
   local transport = {}

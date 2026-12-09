@@ -5,6 +5,7 @@
 -- the repository store, while this module defines encoding and validation.
 
 local contracts = require("review.contracts")
+local fs = require("review.fs")
 
 local M = {}
 
@@ -245,19 +246,7 @@ function M.to_bytes(descriptor)
   return contracts.ok(descriptor.bytes)
 end
 
-local function read_file_bytes(path)
-  local fd, open_error = vim.uv.fs_open(path, "r", 438)
-  if not fd then
-    return nil, open_error
-  end
-  local stat = vim.uv.fs_fstat(fd)
-  local bytes = ""
-  if stat and stat.size and stat.size > 0 then
-    bytes = vim.uv.fs_read(fd, stat.size, 0)
-  end
-  vim.uv.fs_close(fd)
-  return bytes
-end
+local read_file_bytes = fs.read_bytes
 
 function M.read_file(path, opts)
   opts = opts or {}

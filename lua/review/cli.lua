@@ -14,6 +14,7 @@ vim.opt.runtimepath:prepend(plugin_root)
 
 local api = require("review.api")
 local contracts = require("review.contracts")
+local fs = require("review.fs")
 local git = require("review.git")
 local ids = require("review.id")
 local session = require("review.session")
@@ -167,15 +168,9 @@ end
 
 local function body_for(flags)
   if flags["body-file"] then
-    local bytes = nil
-    local fd = vim.uv.fs_open(flags["body-file"], "r", 438)
-    if fd then
-      local stat = vim.uv.fs_fstat(fd)
-      bytes = stat and stat.size > 0 and vim.uv.fs_read(fd, stat.size, 0) or ""
-      vim.uv.fs_close(fd)
-    end
+    local bytes, read_error = fs.read_bytes(flags["body-file"])
     if bytes == nil then
-      return nil, "could not read --body-file"
+      return nil, "could not read --body-file: " .. tostring(read_error)
     end
     return bytes
   end

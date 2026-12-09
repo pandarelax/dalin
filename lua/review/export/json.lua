@@ -1,5 +1,6 @@
 -- Deterministic JSON encoding for the feedback export envelope.
 
+local fs = require("review.fs")
 local M = {}
 
 local function is_array(value)
@@ -55,14 +56,9 @@ end
 
 function M.write(path, envelope)
   local data = M.encode(envelope)
-  local fd, error_message = vim.uv.fs_open(path, "w", 420)
-  if not fd then
-    return { ok = false, error = { code = "store_io_error", message = "could not open export file", details = { error = tostring(error_message), path = path } } }
-  end
-  local written = vim.uv.fs_write(fd, data, 0)
-  vim.uv.fs_close(fd)
-  if not written then
-    return { ok = false, error = { code = "store_io_error", message = "could not write export file", details = { path = path } } }
+  local written = fs.write_atomic(path, data)
+  if not written.ok then
+    return written
   end
   return { ok = true, value = { path = path, bytes = #data } }
 end

@@ -7,6 +7,7 @@
 
 local contracts = require("review.contracts")
 local export_json = require("review.export.json")
+local fs = require("review.fs")
 local ids = require("review.id")
 local schema = require("review.schema")
 local store = require("review.store")
@@ -330,19 +331,13 @@ function M.read(path)
   if type(path) ~= "string" or path == "" then
     return contracts.err("invalid_request", "restore requires a bundle path")
   end
-  local fd, open_error = vim.uv.fs_open(path, "r", 438)
-  if not fd then
-    return contracts.err("invalid_request", "could not open bundle", {
+  local bytes, read_error = fs.read_bytes(path)
+  if bytes == nil then
+    return contracts.err("invalid_request", "could not read bundle", {
       path = path,
-      error = tostring(open_error),
+      error = tostring(read_error),
     })
   end
-  local stat = vim.uv.fs_fstat(fd)
-  local bytes = ""
-  if stat and stat.size and stat.size > 0 then
-    bytes = vim.uv.fs_read(fd, stat.size, 0)
-  end
-  vim.uv.fs_close(fd)
   local ok, bundle = pcall(vim.json.decode, bytes)
   if not ok or type(bundle) ~= "table" then
     return contracts.err("invalid_bundle", "bundle file is not valid JSON", { path = path })

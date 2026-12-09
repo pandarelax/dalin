@@ -10,6 +10,7 @@ local store = require("review.store")
 local thread_ops = require("review.thread")
 local reviewed = require("review.reviewed")
 local suggestion = require("review.suggestion")
+local snapshot = require("review.snapshot")
 local ids = require("review.id")
 local schema = require("review.schema")
 
@@ -24,6 +25,25 @@ local DISABLED = {
   suggestion_application_not_implemented = "suggestion_application_not_implemented",
   agent_reports_not_implemented = "agent_reports_not_implemented",
 }
+
+
+local function snapshot_descriptors(values)
+  local descriptors = {}
+  for id, bytes in pairs(values or {}) do
+    local descriptor = snapshot.from_bytes(bytes, { source = "other" })
+    if not descriptor.ok then
+      return descriptor
+    end
+    if descriptor.value.id ~= id then
+      return contracts.err("snapshot_mismatch", "request snapshot does not match its ID", {
+        expected = id,
+        actual = descriptor.value.id,
+      })
+    end
+    descriptors[#descriptors + 1] = descriptor.value
+  end
+  return contracts.ok(descriptors)
+end
 
 local function action(id, enabled, reason)
   return {
@@ -215,12 +235,18 @@ local function run_mutation(request, transform, callback)
     callback(root)
     return nil
   end
+  local objects = snapshot_descriptors(request.snapshots)
+  if not objects.ok then
+    callback(objects)
+    return nil
+  end
 
   return store.transaction({
     storage_root = root.value,
     session_id = base.value.session,
     request_id = base.value.request_id,
     expected_generation = base.value.expected_generation,
+    objects = objects.value,
     mutate = function(document)
       return transform(document, request)
     end,
@@ -541,6 +567,10 @@ function M.apply_suggestion(request, callback)
     session_id = document.id,
     request_id = base.value.request_id,
     expected_generation = document.generation,
+    objects = {
+      applied.value.before_snapshot,
+      applied.value.after_snapshot,
+    },
     mutate = function(latest)
       local latest_thread = thread_ops.find_thread(latest, thread.id)
       if not latest_thread then

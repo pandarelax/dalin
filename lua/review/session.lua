@@ -5,6 +5,7 @@
 -- Refresh appends immutable revisions and never rewrites an existing manifest.
 
 local contracts = require("review.contracts")
+local fs = require("review.fs")
 local git = require("review.git")
 local ids = require("review.id")
 local schema = require("review.schema")
@@ -13,39 +14,9 @@ local store = require("review.store")
 
 local M = {}
 
-local function read_file_bytes(path)
-  local fd = vim.uv.fs_open(path, "r", 438)
-  if not fd then
-    return nil
-  end
-  local stat = vim.uv.fs_fstat(fd)
-  local bytes = ""
-  if stat and stat.size and stat.size > 0 then
-    bytes = vim.uv.fs_read(fd, stat.size, 0)
-  end
-  vim.uv.fs_close(fd)
-  return bytes
-end
+local read_file_bytes = fs.read_bytes
 
-local function write_all(fd, data)
-  local offset = 0
-  while offset < #data do
-    local written, write_error = vim.uv.fs_write(fd, data, offset)
-    if not written or written <= 0 then
-      return nil, tostring(write_error or "short write")
-    end
-    offset = offset + written
-  end
-  return true
-end
-
-local function ensure_dir(path)
-  local created = vim.fn.mkdir(path, "p")
-  if created ~= 1 and vim.fn.isdirectory(path) ~= 1 then
-    return false
-  end
-  return true
-end
+local ensure_dir = fs.ensure_dir
 
 local function binding_dir(root)
   return root .. "/bindings"
@@ -102,34 +73,9 @@ local function write_binding(root, repository, session_id)
   end
 
   local target = M.binding_file(root, repository.checkout_id)
-  local temp = target .. ".tmp." .. ids.new("l")
-  local fd, open_error = vim.uv.fs_open(temp, "w", 420)
-  if not fd then
-    return contracts.err("store_io_error", "could not create binding temp file", {
-      path = temp,
-      error = tostring(open_error),
-    })
-  end
-  local ok, write_error = write_all(fd, encode_error)
-  if not ok then
-    vim.uv.fs_close(fd)
-    vim.uv.fs_unlink(temp)
-    return contracts.err("store_io_error", "could not write binding", { error = write_error })
-  end
-  local fsync_ok, fsync_error = vim.uv.fs_fsync(fd)
-  vim.uv.fs_close(fd)
-  if not fsync_ok then
-    vim.uv.fs_unlink(temp)
-    return contracts.err("store_io_error", "could not flush binding", {
-      error = tostring(fsync_error),
-    })
-  end
-  local renamed, rename_error = vim.uv.fs_rename(temp, target)
-  if not renamed then
-    vim.uv.fs_unlink(temp)
-    return contracts.err("store_io_error", "could not publish binding", {
-      error = tostring(rename_error),
-    })
+  local written = fs.write_atomic(target, encode_error, { token = ids.new("l") })
+  if not written.ok then
+    return written
   end
   return contracts.ok(binding)
 end

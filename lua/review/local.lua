@@ -118,7 +118,13 @@ local function build_anchor(context, opts)
     if not captured.ok then
       return captured
     end
-    return contracts.ok(captured.value.anchor)
+    local result = contracts.ok(captured.value.anchor)
+    if captured.value.buffer_snapshot ~= nil then
+      result.objects = {
+        [captured.value.buffer_snapshot.id] = captured.value.buffer_snapshot.bytes,
+      }
+    end
+    return result
   end
 
   local saved = snapshot.read_file(path, { source = "worktree", path = relative })
@@ -130,31 +136,35 @@ local function build_anchor(context, opts)
   for line = range.start_line, range.end_line do
     selected[#selected + 1] = lines[line]
   end
-  return contracts.ok({
-    scope = scope,
-    side = "content",
-    original = {
-      revision_id = revision_id,
-      path = relative,
-      source = "worktree",
-      snapshot_id = saved.value.id,
-      start_line = range.start_line,
-      end_line = range.end_line,
-      selected_lines = selected,
-      context_before = {},
-      context_after = {},
-      availability = "saved",
-    },
-    current = {
-      revision_id = revision_id,
-      path = relative,
-      snapshot_id = saved.value.id,
-      state = "exact",
-      start_line = range.start_line,
-      end_line = range.end_line,
-      availability = "saved",
-    },
-  })
+  return (function()
+    local result = contracts.ok({
+      scope = scope,
+      side = "content",
+      original = {
+        revision_id = revision_id,
+        path = relative,
+        source = "worktree",
+        snapshot_id = saved.value.id,
+        start_line = range.start_line,
+        end_line = range.end_line,
+        selected_lines = selected,
+        context_before = {},
+        context_after = {},
+        availability = "saved",
+      },
+      current = {
+        revision_id = revision_id,
+        path = relative,
+        snapshot_id = saved.value.id,
+        state = "exact",
+        start_line = range.start_line,
+        end_line = range.end_line,
+        availability = "saved",
+      },
+    })
+    result.objects = { [saved.value.id] = saved.value.bytes }
+    return result
+  end)()
 end
 
 local function editable_root(context, bufnr)
@@ -248,6 +258,7 @@ function M.comment(opts, callback)
         anchor = built.value,
         body = text,
         type = opts.type or "issue",
+        snapshots = built.objects,
       }), function(result)
         if result.ok then
           render_presentation(context.value, source_buf)
@@ -490,6 +501,7 @@ function M.reanchor(opts, callback)
     api.reanchor(request(context.value.session, context.value.root, opts, {
       thread_id = opts.id,
       selection = built.value.original,
+      snapshots = built.objects,
     }), callback)
   end)
 end
@@ -563,9 +575,17 @@ function M.suggest(opts, callback)
         done(built)
         return
       end
+      local snapshots = {}
+      for id, bytes in pairs(built.objects or {}) do
+        snapshots[id] = bytes
+      end
+      if payload.value.snapshot ~= nil then
+        snapshots[payload.value.snapshot.id] = payload.value.snapshot.bytes
+      end
       api.add_thread(request(context.value.session, context.value.root, opts, {
         anchor = built.value,
         body = opts.comment_body or "Suggested replacement.",
+        snapshots = snapshots,
         suggestion = {
           original_snapshot_id = payload.value.original_snapshot_id,
           start_line = payload.value.start_line,

@@ -42,3 +42,29 @@
 - Advertised `api.files`/`api.hunks` still carry ticket-era placeholders; they
   should be replaced by working domain/view functions in the next read-model
   patch rather than kept as parallel paths.
+
+## LP-02 — shared persistence and atomic evidence capture
+
+- Added `lua/review/fs.lua` for checked byte reads, offset-correct short writes,
+  and atomic temp/flush/rename writes. Reused by store, bindings, snapshots,
+  bundle reads, CLI body files, exports, diff reads, and PR-creation records.
+- `store.transaction` accepts object descriptors and writes immutable objects
+  before state under the existing lock; failures leave the previous document.
+- Feedback requests carry `snapshots` bytes/descriptors. Command-path comments,
+  suggestions, and reattachment capture and store their referenced snapshots;
+  suggestion application stores before/after application evidence.
+- LP-02 tests: primitive short-write offsets, unchanged-file and unsaved-buffer
+  evidence objects, bundle inclusion, and object-write failure/retry.
+- Full suite: 158 passed, 0 failed.
+- Production metric change: 48 → 49 files; 20,515 → 20,553 physical;
+  19,214 → 19,243 nonblank. Small growth is the shared primitive seam plus
+  explicit capture wiring; duplicate I/O bodies were deleted.
+
+### LP-02 remaining
+
+- Direct low-level `api.add_thread` callers must supply captured `snapshots`;
+  command/UI paths now do. A future read-model pass can derive safe defaults
+  where source bytes are unambiguously available.
+- Reviewed marks and some maintenance/creation records still use their owner
+  policy paths; they were not moved onto the transaction object path in this
+  patch.
