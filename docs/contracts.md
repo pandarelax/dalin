@@ -737,15 +737,17 @@ handlers remain the single dispatch path.
 Established by EFW-009 in `lua/review/ui/composer.lua` and
 `lua/review/ui/thread.lua`.
 
-`composer.open({ title, context, body, on_submit, ... })` creates a scratch
-Markdown composer split. Source context is captured before focus moves and is
-rendered above a `-- body (Markdown)` marker; only body lines are submitted.
-Buffer-local mappings provide `<C-s>` save and normal-mode `q` close. Insert
-mode is never intercepted. Closing a changed composer offers
+`composer.open({ title, context, body, on_submit, ... })` creates a small
+cursor-anchored floating Markdown composer with a rounded border. The buffer
+contains only the body; no source context or body marker is injected. An empty
+composer shows a non-editable ghost placeholder, and the float resizes with its
+content. Buffer-local mappings provide `<C-s>` save plus normal-mode `q`/`Esc`
+close. Insert mode is never intercepted. Closing a changed composer offers
 Save/Discard/Cancel through `vim.ui.select`; cancel leaves it open, discard
 closes without submitting, and save calls `on_submit(body, done)` and closes
 only after a successful Result. Composer buffers are registered as preserved
-owned resources; source buffers and source bytes are never touched.
+owned resources; source buffers, source bytes, cursor/undo state, and window
+options are never touched.
 
 `thread_view.open(entry, { handlers })` renders a real conversation split from
 a normalized API entry:

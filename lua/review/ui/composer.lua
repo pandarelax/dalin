@@ -1,8 +1,9 @@
--- Native Markdown composer for comments, replies, and edits.
+-- Floating Markdown composer for comments, replies, edits, and PR bodies.
 --
--- Source context is captured before focus moves and rendered separately from
--- the editable Markdown body. Only body lines are submitted. Normal-mode q
--- closes (with save/discard/cancel for changed bodies); insert-mode q is text.
+-- The buffer contains only the body. A ghost placeholder is shown while empty.
+-- Source context is not injected into the editable buffer. Enter inserts a
+-- newline; <C-s> saves; Esc/q cancels. Source buffers, undo state, and window
+-- options are never changed.
 
 local contracts = require("review.contracts")
 local lifecycle = require("review.lifecycle")
@@ -10,7 +11,7 @@ local lifecycle = require("review.lifecycle")
 local M = {}
 
 local state = {}
-local BODY_MARKER = "-- body (Markdown)"
+local placeholder_ns = vim.api.nvim_create_namespace("efiew_composer_placeholder")
 
 local function buffer_valid(bufnr)
   return type(bufnr) == "number" and vim.api.nvim_buf_is_valid(bufnr)
@@ -20,61 +21,76 @@ function M.is_composer(bufnr)
   return buffer_valid(bufnr) and state[bufnr] ~= nil
 end
 
-local function lines_for(opts)
-  local lines = {
-    "-- " .. (opts.title or "efiew comment"),
-    "-- source context (read-only)",
+local function body_lines(body)
+  if body == nil or body == "" then
+    return { "" }
+  end
+  return vim.split(body, "\n", { plain = true })
+end
+
+local function anchor_position(info)
+  local win = info.source_win
+  if not (type(win) == "number" and vim.api.nvim_win_is_valid(win)) then
+    return { row = 1, col = 1 }
+  end
+  local ok, position = pcall(vim.fn.screenpos, win, info.source_line, info.source_col)
+  if not ok or type(position) ~= "table" or position.row == 0 then
+    return { row = 1, col = 1 }
+  end
+  return position
+end
+
+local function window_config(info)
+  local width = math.max(20, math.min(info.width or 60, vim.o.columns - 4))
+  local height = math.max(1, math.min(vim.api.nvim_buf_line_count(info.bufnr), info.max_height or 10))
+  local position = anchor_position(info)
+  local row = position.row
+  if row + height + 2 > vim.o.lines then
+    row = position.row - height - 2
+  end
+  row = math.max(0, math.min(row, math.max(0, vim.o.lines - height - 3)))
+  local col = math.max(0, math.min(position.col - 1, math.max(0, vim.o.columns - width - 3)))
+  local title = info.title or "Comment"
+  if #title > width - 4 then
+    title = title:sub(1, width - 7) .. "..."
+  end
+  return {
+    relative = "editor",
+    row = row,
+    col = col,
+    width = width,
+    height = height,
+    style = "minimal",
+    border = "rounded",
+    title = " " .. title .. " ",
+    title_pos = "left",
   }
-  local context = opts.context or {}
-  if #context == 0 then
-    lines[#lines + 1] = "-- (no source context)"
-  else
-    for _, line in ipairs(context) do
-      lines[#lines + 1] = line
-    end
-  end
-  lines[#lines + 1] = BODY_MARKER
-  local body = opts.body or ""
-  for _, line in ipairs(vim.split(body, "\n", { plain = true })) do
-    lines[#lines + 1] = line
-  end
-  if #lines > 0 and lines[#lines] == "" and body == "" then
-    table.remove(lines)
-  end
-  return lines
 end
 
-function M.body(bufnr)
-  if not M.is_composer(bufnr) then
-    return nil
+local function layout(info)
+  if not (type(info.win) == "number" and vim.api.nvim_win_is_valid(info.win)) then
+    return
   end
+  vim.api.nvim_win_set_config(info.win, window_config(info))
+end
+
+local function refresh(bufnr)
   local info = state[bufnr]
+  if info == nil or not buffer_valid(bufnr) then
+    return
+  end
   local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local body = {}
-  for index = info.body_start, #lines do
-    body[#body + 1] = lines[index]
+  local empty = #lines == 1 and lines[1] == ""
+  vim.api.nvim_buf_clear_namespace(bufnr, placeholder_ns, 0, -1)
+  if empty then
+    vim.api.nvim_buf_set_extmark(bufnr, placeholder_ns, 0, 0, {
+      virt_text = { { info.placeholder or "Write a comment…", "Comment" } },
+      virt_text_pos = "overlay",
+      hl_eol = false,
+      priority = 10,
+    })
   end
-  return table.concat(body, "\n")
-end
-
-function M.set_body(bufnr, body)
-  if not M.is_composer(bufnr) then
-    return contracts.err("invalid_request", "not a composer buffer")
-  end
-  local info = state[bufnr]
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, info.body_start - 1, false)
-  for _, line in ipairs(vim.split(body, "\n", { plain = true })) do
-    lines[#lines + 1] = line
-  end
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-  return contracts.ok(true)
-end
-
-function M.is_dirty(bufnr)
-  if not M.is_composer(bufnr) then
-    return false
-  end
-  return M.body(bufnr) ~= state[bufnr].initial_body
+  layout(info)
 end
 
 local function close_buffer(bufnr)
@@ -102,6 +118,29 @@ local function finish(bufnr, result)
     return
   end
   close_buffer(bufnr)
+end
+
+function M.body(bufnr)
+  if not M.is_composer(bufnr) then
+    return nil
+  end
+  return table.concat(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false), "\n")
+end
+
+function M.set_body(bufnr, body)
+  if not M.is_composer(bufnr) then
+    return contracts.err("invalid_request", "not a composer buffer")
+  end
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, body_lines(body))
+  refresh(bufnr)
+  return contracts.ok(true)
+end
+
+function M.is_dirty(bufnr)
+  if not M.is_composer(bufnr) then
+    return false
+  end
+  return M.body(bufnr) ~= state[bufnr].initial_body
 end
 
 function M.save(bufnr)
@@ -177,40 +216,43 @@ function M.open(opts)
     return contracts.err("invalid_request", "composer requires on_submit")
   end
 
+  local source_win = vim.api.nvim_get_current_win()
+  local cursor = vim.api.nvim_win_get_cursor(source_win)
   local bufnr = vim.api.nvim_create_buf(false, true)
-  local lines = lines_for(opts)
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  local initial_body = opts.body or ""
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, body_lines(initial_body))
   vim.bo[bufnr].buftype = "nofile"
   vim.bo[bufnr].bufhidden = "wipe"
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].filetype = "markdown"
 
-  local body_start = #lines
-  for index, line in ipairs(lines) do
-    if line == BODY_MARKER then
-      body_start = index + 1
-      break
-    end
-  end
-
-  local win = nil
-  if opts.split ~= false then
-    vim.cmd("botright split")
-    win = vim.api.nvim_get_current_win()
-    vim.api.nvim_win_set_buf(win, bufnr)
-  else
-    win = vim.api.nvim_get_current_win()
-    vim.api.nvim_win_set_buf(win, bufnr)
-  end
-
-  state[bufnr] = {
+  local info = {
     opts = opts,
-    win = win,
-    body_start = body_start,
-    initial_body = opts.body or "",
+    bufnr = bufnr,
+    source_win = source_win,
+    source_line = cursor[1],
+    source_col = math.max(1, cursor[2] + 1),
+    body_start = 1,
+    initial_body = initial_body,
     saving = false,
+    placeholder = opts.placeholder or "Write a comment…",
+    title = opts.title or "Comment",
+    width = opts.width or 60,
+    max_height = opts.max_height or 10,
   }
+  state[bufnr] = info
+  local config = window_config(info)
+  local ok, win = pcall(vim.api.nvim_open_win, bufnr, true, config)
+  if not ok then
+    state[bufnr] = nil
+    pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
+    return contracts.err("invalid_request", "could not open composer window", { error = tostring(win) })
+  end
+  info.win = win
   vim.b[bufnr].efiew_composer = true
+  vim.wo[win].wrap = true
+  vim.wo[win].linebreak = true
+  vim.wo[win].cursorline = false
 
   local function map(mode, lhs, rhs, desc)
     vim.keymap.set(mode, lhs, rhs, { buffer = bufnr, desc = desc, nowait = true })
@@ -224,16 +266,30 @@ function M.open(opts)
   map("n", "q", function()
     M.close(bufnr)
   end, "efiew close composer")
+  map("n", "<Esc>", function()
+    M.close(bufnr)
+  end, "efiew close composer")
+
+  vim.api.nvim_buf_attach(bufnr, false, {
+    on_lines = function()
+      vim.schedule(function()
+        if buffer_valid(bufnr) then
+          refresh(bufnr)
+        end
+      end)
+    end,
+  })
+  refresh(bufnr)
+  local last_line = vim.api.nvim_buf_line_count(bufnr)
+  local last = vim.api.nvim_buf_get_lines(bufnr, last_line - 1, last_line, false)[1] or ""
+  pcall(vim.api.nvim_win_set_cursor, win, { last_line, #last })
 
   lifecycle.own_buffer(bufnr, { scratch = true, kind = "composer" })
-  if win then
-    lifecycle.own_window(win, { close = true })
+  lifecycle.own_window(win, { close = true })
+  if opts.insert ~= false and #vim.api.nvim_list_uis() > 0 then
+    vim.cmd.startinsert()
   end
-
-  if opts.cursor == "body" then
-    vim.api.nvim_win_set_cursor(win, { math.min(body_start, #lines), 0 })
-  end
-  return contracts.ok({ bufnr = bufnr, win = win, body_start = body_start })
+  return contracts.ok({ bufnr = bufnr, win = win, body_start = 1 })
 end
 
 return M

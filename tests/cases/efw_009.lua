@@ -156,7 +156,12 @@ return {
         ctx.truthy(composer.is_composer(bufnr), "composer buffer")
         ctx.eq(composer.body(bufnr), "initial body")
         local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-        ctx.truthy(lines_contain(lines, "source one"), "context shown")
+        ctx.eq(#lines, 1, "composer contains body only")
+        ctx.eq(lines[1], "initial body")
+        ctx.falsy(lines_contain(lines, "source one"), "source context is not injected into body")
+        local window = vim.api.nvim_win_get_config(win)
+        ctx.eq(window.relative, "editor", "composer uses a cursor-anchored floating window")
+        ctx.truthy(window.border, "composer has a border")
         ctx.falsy(vim.fn.maparg("q", "i", false, true).buffer, "q not mapped in insert mode")
         ctx.truthy(vim.fn.maparg("q", "n", false, true).buffer, "normal q mapped")
         ctx.neq(vim.api.nvim_get_current_win(), nil)
@@ -176,6 +181,16 @@ return {
             done(contracts.ok(true))
           end,
         })
+        local composer_ns = vim.api.nvim_get_namespaces()["efiew_composer_placeholder"]
+        local placeholder = vim.api.nvim_buf_get_extmarks(
+          second.value.bufnr,
+          composer_ns,
+          0,
+          -1,
+          { details = true }
+        )
+        ctx.eq(#placeholder, 1, "empty composer shows a ghost placeholder")
+        ctx.match(placeholder[1][4].virt_text[1][1], "Write a comment")
         composer.set_body(second.value.bufnr, "discard me")
         local original_select = vim.ui.select
         defer(function()
