@@ -1,0 +1,7 @@
+#!/bin/sh
+# Clean-headless review-notes launcher. Locates the installed plugin runtime
+# from this script, independent of cwd and plugin manager.
+set -eu
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT=$(CDPATH= cd -- "$SELF_DIR/.." && pwd)
+exec nvim --clean --headless -l "$ROOT/lua/review/cli.lua" "$@"

@@ -1119,6 +1119,29 @@ uses backtick-safe fences, and renders suggestion payloads. Exports are offline
 and create no files unless an explicit `out` destination plus `json`/`markdown`
 format is supplied. Portable bundle/restore remains EFW-034.
 
+### 12.8 review-notes CLI
+
+Established by EFW-022 in `bin/review-notes` and `lua/review/cli.lua`.
+
+The launcher resolves the plugin runtime from its own installed path and runs
+`nvim --clean --headless`, independent of cwd, user config, or plugin manager.
+CLI stdout is JSON only; errors are JSON on stderr with nonzero exit.
+
+Commands: `sessions`, `list`, `show`, `add`, `reply`, `report`, `export`.
+Supported options include `--repo`, `--storage-root`, `--session`, `--body-file`
+(or stdin), `--actor`/`--actor-kind`, `--request-id`, `--expected-generation`,
+`--expected-file-hash`, `--file`, `--start-line`, `--end-line`, `--type`,
+`--state`, `--revision`, repeated `--hash path=hash`, `--resolution`,
+`--include-resolved`, `--include-deleted`, `--json`, and `--md`.
+
+`add` captures the exact saved source it reads, validates expected file hashes,
+builds line/range/file anchors, and calls `api.add_thread`. `reply`/`report`
+call the same domain API and real store locks. Default session lookup uses the
+current checkout binding; if ambiguous/missing the CLI requires `--session`.
+Unknown flags, stale generations/hashes, invalid payloads, and missing sessions
+fail without partial writes. The CLI cannot publish, apply code, resolve, delete
+sessions, open UI, or invoke provider transport.
+
 ## 13. Headless harness
 
 Run from any current directory:
