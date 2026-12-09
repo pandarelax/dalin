@@ -420,18 +420,24 @@ function M.validate_anchor(anchor, opts)
     return original_range_error
   end
   if anchor.scope ~= "file" then
-    if type(original.selected_lines) ~= "table" then
-      return invalid("anchor.original.selected_lines", "line/range anchors require selected_lines")
-    end
-    if validate_string_array(original.selected_lines, "anchor.original.selected_lines", false) then
-      return invalid("anchor.original.selected_lines", "selected_lines must be a list of strings")
-    end
-    local expected = original.end_line - original.start_line + 1
-    if #original.selected_lines ~= expected then
-      return err("snapshot_mismatch", "selected_lines count does not match the original range", {
-        expected = expected,
-        actual = #original.selected_lines,
-      })
+    if availability == "unavailable" then
+      if original.selected_lines ~= nil and type(original.selected_lines) ~= "table" then
+        return invalid("anchor.original.selected_lines", "unavailable original selected_lines must be a list or null")
+      end
+    else
+      if type(original.selected_lines) ~= "table" then
+        return invalid("anchor.original.selected_lines", "line/range anchors require selected_lines")
+      end
+      if validate_string_array(original.selected_lines, "anchor.original.selected_lines", false) then
+        return invalid("anchor.original.selected_lines", "selected_lines must be a list of strings")
+      end
+      local expected = original.end_line - original.start_line + 1
+      if #original.selected_lines ~= expected then
+        return err("snapshot_mismatch", "selected_lines count does not match the original range", {
+          expected = expected,
+          actual = #original.selected_lines,
+        })
+      end
     end
   elseif original.selected_lines ~= nil and type(original.selected_lines) ~= "table" then
     return invalid("anchor.original.selected_lines", "file anchors must use null or empty selected lines")

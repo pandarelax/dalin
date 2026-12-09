@@ -44,6 +44,8 @@ local function normalize_comment(comment)
     edited = comment.edited_at ~= nil,
     deleted = comment.deleted_at ~= nil,
     draft = comment.visibility == "local",
+    conflict = comment.remote and comment.remote.conflict or nil,
+    remote_deleted = comment.remote and comment.remote.deleted_remotely == true or false,
   })
 end
 
@@ -130,6 +132,8 @@ local function entry_for(document, thread)
     deleted = deleted,
     deleted_at = thread.deleted_at,
     remote = thread.remote,
+    remote_deleted = thread.remote and thread.remote.deleted_remotely == true or false,
+    capabilities = thread.remote and thread.remote.capabilities or nil,
     created_at = thread.created_at,
     updated_at = thread.updated_at,
     actions = actions,

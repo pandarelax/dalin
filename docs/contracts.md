@@ -971,6 +971,38 @@ failure mid-traversal returns a partial batch with `complete=false`,
 never implies unseen comments were deleted. PR metadata and review summaries
 are activity entries, not fabricated line threads.
 
+### 12.3 Remote observation merge
+
+Established by EFW-017 in `providers/github_merge.lua`.
+
+`github_merge.merge({storage_root|repository, session_id, observation,
+expected_generation?, request_id?, revision_id?}, callback)` applies a
+normalized observation batch inside one store transaction.
+
+- Threads and comments match by stable remote node IDs (REST fallback only when
+  no GraphQL node ID exists), never by array position, line, or timestamp.
+- New remote threads receive immutable original/current anchors with
+  `source="remote"` and `availability="unavailable"` unless local snapshot
+  evidence exists. Original ranges and node identities are retained.
+- New remote comments become local comments with `visibility="remote"` and
+  remote bindings (`node_id`, `rest_id`, author, original/current commit OIDs,
+  last-observed body).
+- Repeated identical import is idempotent; activity entries are deduplicated.
+- Local replies and local-only comments are never removed. Local edits pending
+  against a changed remote body produce `comment.remote.conflict` with both
+  bodies. A local resolution that differs from the last observed remote
+  resolution is preserved and recorded as `pending_resolution`.
+- Local tombstones (`deleted_at`) survive imports. Remote deletion/outdated
+  flags are recorded as `remote.deleted_remotely`, `remote.outdated`, and
+  anchor uncertainty without locally deleting history.
+- Comment/thread disappearance is marked only when the thread observation and
+  overall traversal are complete; incomplete pagination never marks deletion.
+- The session source identity is never rewritten; local sources stay local and
+  PR sources remain the same PR session.
+
+Conflicts, capabilities, and remote deletion flags are exposed on normalized
+API entries for later publication/reconciliation clients.
+
 ## 13. Headless harness
 
 Run from any current directory:
