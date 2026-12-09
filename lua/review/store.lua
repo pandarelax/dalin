@@ -517,6 +517,60 @@ function M.release_lock(opts, token)
   return release_root(root_result.value, token)
 end
 
+-- Explicit session deletion for the clear command. Bindings for the deleted
+-- session are removed; objects and owned Git resources are left for maintenance
+-- GC, which can verify reachability under fresh state.
+function M.delete_session(opts)
+  opts = opts or {}
+  local root_result = M.resolve_root(opts)
+  if not root_result.ok then
+    return root_result
+  end
+  if not ids.is_valid(opts.session_id, "s") then
+    return contracts.err("invalid_request", "delete_session requires a session ID")
+  end
+  local root = root_result.value
+  local target = session_dir(root, opts.session_id)
+  if vim.fn.isdirectory(target) ~= 1 then
+    return contracts.err("not_found", "session does not exist", { session = opts.session_id })
+  end
+  local token = ids.new("l")
+  local owner, acquire_error = acquire_root(root, token)
+  if owner == nil then
+    if acquire_error == "busy" then
+      return contracts.err("lock_timeout", "store is locked by another operation")
+    end
+    return acquire_error
+  end
+  local removed = vim.fn.delete(target, "rf")
+  if removed ~= 0 then
+    release_root(root, token)
+    return contracts.err("store_io_error", "could not remove session directory", { path = target })
+  end
+  local bindings = root .. "/bindings"
+  if vim.fn.isdirectory(bindings) == 1 then
+    for _, name in ipairs(vim.fn.readdir(bindings)) do
+      if name:match("%.json$") then
+        local path = bindings .. "/" .. name
+        local binding = read_json(path)
+        if type(binding) == "table" and binding.session_id == opts.session_id then
+          vim.uv.fs_unlink(path)
+        end
+      end
+    end
+  end
+  local released = release_root(root, token)
+  if not released.ok then
+    return released
+  end
+  return contracts.ok({
+    session_id = opts.session_id,
+    removed = true,
+    path = target,
+    released = released.value.released,
+  })
+end
+
 function M.lock_status(opts)
   local root_result = M.resolve_root(opts)
   if not root_result.ok then

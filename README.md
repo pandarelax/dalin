@@ -23,7 +23,7 @@ durable publication journal/uncertain recovery, EFW-030 journal-controlled
 GitHub writes, EFW-031 explicit publication preview/selection/submission,
 EFW-032 tracked pending reviews/deferred operations, EFW-033 end-to-end
 publication/recovery gate (M5), and EFW-034 portable session bundles/validated
-restoration.
+restoration, and EFW-035 explicit clear/GC maintenance.
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)

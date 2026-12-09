@@ -1507,6 +1507,32 @@ touching the destination. Results include the source→target session/checkout
 mapping and object count. `:Review restore <bundle> [--merge]` and
 `review-notes restore <bundle>` expose the same validation.
 
+### 12.21 Explicit clear and garbage collection
+
+Established by EFW-035 in `maintenance.lua` and `store.delete_session`.
+
+`:Review clear <tombstones|resolved|all|session> [--dry-run]` previews permanent
+removal, never automatic expiry. Tombstone clear removes soft-deleted threads and
+comments (and matching undo entries). Resolved clear removes remote-resolved
+threads but protects threads with local drafts or uncertain/in-flight publication
+operations. `session` clear explicitly deletes one session directory and any
+bindings pointing to it; objects/resources are left for GC. Dry-run mutates
+nothing. Actual clear recomputes candidates inside the store transaction so a
+new comment/undo/report cannot be erased from a stale preview.
+
+`:Review gc [--dry-run] [--older-than <days>]` never deletes sessions. It
+collects snapshot IDs reachable from every retained revision, anchor/amendment,
+suggestion, application, report hash, reviewed fingerprint, and publication
+attempt. Unreachable objects, clean owned worktrees, missing owned worktree
+records, and `refs/review/*` refs whose session is gone become candidates.
+Referenced objects, live refs, dirty worktrees, modified buffers, and
+younger-than-filter resources are protected with reasons. Execution re-reads
+sessions, re-inspects worktrees, re-lists refs, and re-computes object
+reachability immediately before each removal; a concurrent new reference wins
+and is retained. Dry-run only reports candidates. The plan reports the schema,
+filter, candidates, protected reasons, and session count for deterministic
+maintenance review.
+
 ## 13. Headless harness
 
 Run from any current directory:

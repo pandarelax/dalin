@@ -61,6 +61,10 @@ local function collect_ids(document)
   return set
 end
 
+function M.collect_ids(document)
+  return collect_ids(document)
+end
+
 local function safe_path(path)
   if type(path) ~= "string" or path == "" then
     return false

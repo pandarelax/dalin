@@ -630,6 +630,57 @@ function M.export_feedback(opts, callback)
   end)
 end
 
+function M.clear_maintenance(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    require("review.maintenance").clear({
+      storage_root = context.value.root,
+      repository = context.value.repository,
+      session_id = opts.session_id or context.value.session.id,
+      scope = opts.scope,
+      dry_run = opts.dry_run == true,
+    }, callback)
+  end)
+end
+
+function M.gc_maintenance(opts, callback)
+  opts = opts or {}
+  local function run(root)
+    require("review.maintenance").gc({
+      storage_root = root,
+      repository_root = opts.repository_root,
+      older_than_days = opts.older_than_days,
+      dry_run = opts.dry_run == true,
+    }, callback)
+  end
+  if opts.storage_root ~= nil then
+    local root = store.resolve_root({ storage_root = opts.storage_root })
+    if not root.ok then
+      callback(root)
+      return nil
+    end
+    run(root.value)
+    return nil
+  end
+  return git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
+    if not found.ok then
+      callback(found)
+      return
+    end
+    local root = store.resolve_root({ repository = found.value })
+    if not root.ok then
+      callback(root)
+      return
+    end
+    opts.repository_root = found.value.root
+    run(root.value)
+  end)
+end
+
 function M.restore_bundle(opts, callback)
   opts = opts or {}
   if opts.bundle_path == nil and opts.bundle == nil then
@@ -706,6 +757,27 @@ function M.register_commands()
   commands.register("export", async_handler("export_feedback"))
   commands.register("suggest", async_handler("suggest"))
   commands.register("apply", async_handler("apply_suggestion"))
+  commands.register("clear", {
+    run = function(parsed)
+      M.clear_maintenance({
+        cwd = vim.fn.getcwd(),
+        session_id = parsed.flags.session,
+        scope = parsed.positionals[1] or parsed.flags.scope,
+        dry_run = parsed.flags["dry-run"] == true,
+      }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("gc", {
+    run = function(parsed)
+      M.gc_maintenance({
+        cwd = vim.fn.getcwd(),
+        older_than_days = tonumber(parsed.flags["older-than"]),
+        dry_run = parsed.flags["dry-run"] == true,
+      }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
   commands.register("restore", {
     run = function(parsed)
       M.restore_bundle({
