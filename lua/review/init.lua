@@ -1,8 +1,8 @@
 -- efiew.nvim setup and activation lifecycle.
 --
--- setup() stores validated configuration and registers `:Review` only. It
--- creates no namespaces, mappings, autocommands, windows, files, jobs, or
--- network requests. Feature activation belongs to later tickets.
+-- setup() stores validated configuration and registers `:Review` plus explicit
+-- built-in handlers only. It creates no namespaces, mappings, autocommands,
+-- windows, files, jobs, or network requests.
 
 local config = require("review.config")
 local contracts = require("review.contracts")
@@ -14,9 +14,6 @@ local state = {
   config = config.defaults(),
 }
 
--- Idempotent setup. A call without options keeps the current configuration;
--- a call with options merges them over it. Commands are (re)registered on
--- every successful call without accumulating editor resources.
 function M.setup(opts)
   local resolved
   if opts == nil and state.configured then
@@ -32,7 +29,9 @@ function M.setup(opts)
   state.config = resolved.value
   state.configured = true
 
-  require("review.commands").register()
+  local commands = require("review.commands")
+  commands.register_command()
+  require("review.lifecycle").register_commands(commands)
   return contracts.ok(vim.deepcopy(state.config))
 end
 
@@ -42,6 +41,22 @@ end
 
 function M.is_configured()
   return state.configured
+end
+
+function M.activate(opts)
+  return require("review.lifecycle").activate(opts)
+end
+
+function M.disable()
+  return require("review.lifecycle").disable()
+end
+
+function M.close()
+  return require("review.lifecycle").close()
+end
+
+function M.status()
+  return require("review.lifecycle").status()
 end
 
 return M

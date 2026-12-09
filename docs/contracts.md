@@ -59,6 +59,8 @@ Stable codes established here:
 | `binding_stale` | Binding references a missing/unloadable session. |
 | `binding_invalid` | Binding file is malformed or has inconsistent identity. |
 | `invalid_action` | Operation is not allowed in the current thread/comment state. |
+| `invalid_flag` | Command flag is unknown or missing its value. |
+| `no_session` | No review session context is selected for this checkout. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -637,21 +639,66 @@ Repeated request IDs return the original result with `duplicate = true`.
 and `api.jump` return explicit not-implemented results until their tickets
 land.
 
-## 11. Editor lifecycle
+## 11. Editor lifecycle and commands
 
-`require("review").setup(opts)`:
+Established by EFW-008 in `lua/review/commands.lua` and
+`lua/review/lifecycle.lua`.
 
-- validates and stores configuration once, merging later calls over it;
-- registers `:Review` idempotently;
-- creates no namespaces, mappings, autocommands, windows, files, jobs, or
-  network requests.
+`require("review").setup(opts)` validates/stores configuration, registers
+`:Review` and built-in handlers, and creates no namespaces, mappings,
+autocommands, windows, files, jobs, or network requests. A call without options
+keeps existing configuration; failed setup keeps the previous valid state.
 
-A call without options keeps the current configuration, so the plugin entry
-point cannot overwrite user configuration that was applied first. A failed
-setup raises and leaves the previous valid configuration intact.
+### 11.1 Command parsing
 
-All feature actions currently return a `not_implemented` result with
-`details.action`; they do not pretend to succeed.
+`:Review` supports ranges and one parser:
+
+- action names from the product command surface;
+- value flags (`--name`, `--source`, `--base`, `--commit`, `--head`, `--id`,
+  `--type`, `--session`, `--filter`, `--out`, `--pr`, `--submit`,
+  `--older-than`, `--scope`, `--expected-generation`, `--storage-root`,
+  `--request-id`);
+- boolean flags (`--file`, `--new`, `--direct`, `--merge-base`, `--pending`,
+  `--approve`, `--comment`, `--request-changes`, `--dry-run`, `--json`, `--md`,
+  `--bundle`, `--all`, `--worktree`, `--cached`, `--draft-pr`, `--signs`,
+  `--preview`, `--resolved`, `--resume`, `--rebind`);
+- quoted values, positionals, `--` termination, and visual/Ex ranges expanded
+  to one-based inclusive whole lines.
+
+Malformed/unknown flags return `invalid_flag`; missing/unknown actions return
+their existing errors. Handlers are registered explicitly with
+`commands.register(action, { run, complete? })`; actions without a handler
+return `not_implemented` with `details.action`. Completion offers action names
+and known flags.
+
+### 11.2 Owned resources and teardown
+
+`require("review").activate({ repository | session_id, ... })` requires an
+explicit session context. Missing context returns actionable `no_session`; it
+never silently creates a session.
+
+Activation creates/reuses an `efiew_review` namespace and augroup, optionally
+attaches the current ordinary file buffer, installs opt-in `<Plug>` mappings,
+and emits `ReviewSessionOpened`.
+
+`lifecycle` tracks owned windows, buffers, mappings, options, jobs, and timers:
+
+- `own_option` saves the original value and restores it on teardown only when
+  the current value is still the plugin's value. User changes win.
+- `own_mapping` removes only registered mappings.
+- `own_buffer({ scratch = true, kind = "composer" })` preserves composer
+  buffers; unmodified scratch buffers may be deleted. Source buffers are never
+  deleted.
+- `own_job`/`own_timer` are cancelled/closed on teardown.
+- Namespace IDs are reused after clearing; augroups are removed.
+- `disable` and `close` are idempotent, release owned editor resources, preserve
+  sessions/history/source bytes, and emit `ReviewSessionClosed`. They do not
+  delete review data or owned worktrees.
+
+Normal source buffers receive no default physical mappings. Built-in
+`disable`, `close`, `attach`, `detach`, `status`, and `help` handlers are
+registered; feature handlers land in later tickets and previously registered
+handlers remain the single dispatch path.
 
 ## 12. Headless harness
 

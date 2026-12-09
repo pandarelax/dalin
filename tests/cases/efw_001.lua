@@ -98,11 +98,12 @@ return {
       local health = commands.dispatch("health")
       ctx.eq(health.error.code, contracts.ERROR_CODES.not_implemented, "health placeholder")
 
-      local start_matches = commands.complete("st", "Review st", #"Review st")
-      ctx.eq(start_matches, { "start" }, "action completion")
+      local start_matches = commands.complete("star", "Review star", #"Review star")
+      ctx.truthy(vim.tbl_contains(start_matches, "start"), "action completion")
       local all_matches = commands.complete("", "Review ", #"Review ")
       ctx.eq(#all_matches, #commands.actions(), "empty action completion")
-      ctx.eq(commands.complete("--", "Review thread --i", #"Review thread --i"), {}, "option completion")
+      local flag_matches = commands.complete("--i", "Review thread --i", #"Review thread --i")
+      ctx.truthy(vim.tbl_contains(flag_matches, "--id"), "flag completion")
       ctx.eq(commands.complete("st", "Review start ", #"Review start "), {}, "post-action completion")
 
       ctx.eq(vim.fn.exists(":Review"), 2, ":Review registration")
@@ -345,8 +346,8 @@ return {
 
         local commands = require("review.commands")
         local before = ctx.editor_snapshot()
-        commands.register()
-        commands.register()
+        commands.register_command()
+        commands.register_command()
         local after = ctx.editor_snapshot()
         ctx.assert_no_editor_resources(before, after, "command registration")
         ctx.eq(vim.fn.exists(":Review"), 2, ":Review after repeated registration")
