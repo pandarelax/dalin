@@ -5,8 +5,8 @@ implementation; this checkout currently contains the EFW-001 bootstrap
 (entry points, shared contracts, and the headless test harness), the EFW-002
 offline Git repository/comparison layer, the EFW-003 schema/ID/snapshot
 foundation, the EFW-004 atomic session store, the EFW-005 session/revision
-and checkout-binding layer, and the EFW-006 conservative anchor resolver
-(the M0 foundation gate).
+and checkout-binding layer, the EFW-006 conservative anchor resolver
+(the M0 foundation gate), and the EFW-007 conversation/domain API.
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)

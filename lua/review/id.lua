@@ -16,6 +16,7 @@ local PREFIXES = {
   publication = "p",
   operation = "o",
   lock = "l",
+  undo = "u",
 }
 
 local VALID_PREFIX = {}

@@ -53,6 +53,7 @@ M.ERROR_CODES = {
   no_binding = "no_binding",
   binding_stale = "binding_stale",
   binding_invalid = "binding_invalid",
+  invalid_action = "invalid_action",
   not_a_worktree = "not_a_worktree",
   missing_object = "missing_object",
   git_failed = "git_failed",

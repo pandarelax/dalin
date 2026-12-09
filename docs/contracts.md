@@ -58,6 +58,7 @@ Stable codes established here:
 | `no_binding` | Checkout has no active session binding. |
 | `binding_stale` | Binding references a missing/unloadable session. |
 | `binding_invalid` | Binding file is malformed or has inconsistent identity. |
+| `invalid_action` | Operation is not allowed in the current thread/comment state. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -319,6 +320,7 @@ entropy. Prefixes:
 | publication attempt | `p_` |
 | publication operation | `o_` |
 | lock owner token | `l_` |
+| undo entry | `u_` |
 
 Remote IDs are opaque strings. Numeric REST IDs must be passed as strings when
 they exceed 2^53; `schema.remote_id` rejects unsafe numeric input instead of
@@ -591,6 +593,49 @@ session's content source (`worktree` stays worktree, `index` stays index,
 
 Frozen commit sessions store the resolved commit OID in `source.oid`; refresh
 never follows a moved ref. Starting from a different ref creates a new session.
+
+### 10.3 Conversation API and normalized entries
+
+Established by EFW-007 in `lua/review/thread.lua` and `lua/review/api.lua`.
+
+`api.add_thread`, `api.reply`, `api.edit_comment`, `api.set_resolution`
+(plus `api.resolve`/`api.reopen`), `api.reanchor`, `api.delete`, and `api.undo`
+all run through `store.transaction` with actor attribution, request-ID
+deduplication, and optional expected generation. They return deep-copied
+normalized entries, never mutable store tables.
+
+Thread transforms support line/range/hunk/file anchors, independent thread
+intent (`note|issue|suggestion|praise`) and comment kind, attributed replies,
+comment edits with prior body history, reviewer resolution/reopen, explicit
+anchor amendments, local soft-delete, and bounded undo (50 entries). Resolution
+does not alter anchor confidence or remembered/current anchors. Delete is a
+local tombstone even for remote-backed threads; undo restores it without any
+network operation.
+
+Read APIs:
+
+- `api.sessions(opts)` — session summaries, read-only.
+- `api.entries({ session, ...filters })` / `api.threads` — normalized thread
+  entries.
+- `api.thread({ session, id })` — one normalized entry, including deleted.
+
+Filters include `resolution`, `disposition`, `anchor_state`, `path`, `type`,
+`scope`, `include_deleted`, and `draft_only`. Default listing excludes deleted
+threads. Entries are ordered by path, original start/end line (nulls last), then
+ID.
+
+An entry contains stable identity, original/current anchor copies, amendments,
+normalized comments, independent state dimensions (`resolution`,
+`anchor_state`, `availability`, `disposition`, `deleted`), and an `actions` list
+with `enabled` plus `disabled_reason`. Apply/report actions are reserved and
+explicitly disabled until their owning tickets land; ambiguous/missing anchors
+disable apply with `anchor_not_confident`.
+
+Concurrent API replies serialize through the store and preserve both writes.
+Repeated request IDs return the original result with `duplicate = true`.
+`api.files`, `api.hunks`, `api.report`, `api.apply_suggestion`, `api.export`,
+and `api.jump` return explicit not-implemented results until their tickets
+land.
 
 ## 11. Editor lifecycle
 
