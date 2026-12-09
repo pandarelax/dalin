@@ -203,6 +203,7 @@ function M.list_sessions(opts)
             detached = result.value.source.detached,
             root = result.value.source.root,
             oid = result.value.source.oid,
+            provider = result.value.source.provider,
           },
         }
       else

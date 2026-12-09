@@ -72,6 +72,8 @@ Stable codes established here:
 | `provider_invalid_response` | Provider returned malformed JSON. |
 | `repository_unresolved` | No GitHub remote destination could be resolved. |
 | `repository_ambiguous` | Multiple remotes require explicit selection. |
+| `provider_metadata_changed` | Provider metadata changed during a fetch race. |
+| `fetch_failed` | Fetching PR objects failed. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -911,6 +913,28 @@ ignored, leaving uncertainty available to future write clients.
 Setup, status, health, local parsing, local navigation, export, and offline
 refresh never construct or invoke a transport; tests assert zero process calls
 for those paths.
+
+### 12.1 Immutable PR snapshots
+
+Established by EFW-015 in `providers/github.lua`.
+
+`github.open_pr({cwd, number|url|pr, transport, ...}, callback)` resolves the
+destination, reads PR metadata through the injected transport, fetches head and
+base objects into owned refs
+`refs/review/<session-id>/{head,base}/<sha>`, verifies each fetched OID against
+metadata, computes the merge base, captures a `pr` revision, re-reads metadata
+to detect fetch races, and creates or resumes the PR session.
+
+- PR sessions are identified by hostname/owner/repo/number, not head SHA.
+- Successive heads and force-pushes reuse the session ID and append immutable
+  revisions while retaining old revisions and owned refs.
+- Fetches use `--no-tags --no-write-fetch-head` and never check out the PR or
+  change the current branch/index/worktree/untracked files.
+- Metadata races return `provider_metadata_changed`; failed or missing history
+  returns `fetch_failed`/`missing_object` rather than guessed revisions.
+- `owned_resources` records durable git refs for later GC/reuse.
+- `github.read_file({cwd, oid, path})` exposes full-file source bytes for the
+  snapshot viewer.
 
 ## 13. Headless harness
 
