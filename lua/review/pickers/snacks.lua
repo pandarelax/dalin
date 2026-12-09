@@ -39,7 +39,7 @@ function M.select(items, opts, on_select)
     title = opts.prompt or "efiew",
     items = items,
     format = function(item)
-      return item.text or item.id or tostring(item)
+      return { { item.text or item.id or tostring(item), "Normal" } }
     end,
     confirm = function(_, item)
       if item ~= nil then
