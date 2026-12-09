@@ -773,10 +773,15 @@ function M.validate_session(doc, opts)
     return invalid("schema", "session.schema is required")
   end
   if doc.schema ~= M.VERSION then
-    return err("unsupported_schema", "session schema is not supported by this reader", {
+    local details = {
       found = doc.schema,
       supported = M.VERSION,
-    })
+    }
+    if type(doc.schema) == "number" and doc.schema > M.VERSION then
+      details.read_only = true
+      details.reason = "newer_schema"
+    end
+    return err("unsupported_schema", "session schema is not supported by this reader", details)
   end
   if type(doc.generation) ~= "number" or doc.generation ~= math.floor(doc.generation) or doc.generation < 0 then
     return invalid("generation", "session.generation must be a non-negative integer")
@@ -956,6 +961,72 @@ function M.validate_session(doc, opts)
   end
 
   return contracts.ok(doc)
+end
+
+-- Explicit migration registry. No historical product schema is invented here;
+-- callers/tests can register a synthetic step from an older version. Migration
+-- stops at the first provider failure and never rewrites the original document.
+M.MIGRATIONS = {}
+
+function M.migrate(doc)
+  if type(doc) ~= "table" or type(doc.schema) ~= "number" then
+    return invalid("schema", "migration requires a numeric schema version")
+  end
+  if doc.schema == M.VERSION then
+    return contracts.ok(vim.deepcopy(doc))
+  end
+  if doc.schema > M.VERSION then
+    return err("unsupported_schema", "newer session schemas are read-only", {
+      found = doc.schema,
+      supported = M.VERSION,
+      read_only = true,
+      reason = "newer_schema",
+    })
+  end
+  local current = vim.deepcopy(doc)
+  local version = current.schema
+  local steps = 0
+  while version < M.VERSION do
+    local migration = M.MIGRATIONS[version]
+    if type(migration) ~= "function" then
+      return err("unsupported_schema", "no migration is available for this schema", {
+        found = doc.schema,
+        supported = M.VERSION,
+        from = version,
+        to = M.VERSION,
+        missing_migration = true,
+      })
+    end
+    local ok, migrated = pcall(migration, vim.deepcopy(current))
+    if not ok then
+      return err("migration_failed", "migration step failed", {
+        from = version,
+        error = tostring(migrated),
+      })
+    end
+    if contracts.is_result(migrated) then
+      if not migrated.ok then
+        return migrated
+      end
+      migrated = migrated.value
+    end
+    if type(migrated) ~= "table" or type(migrated.schema) ~= "number" or migrated.schema <= version then
+      return err("migration_failed", "migration step did not advance the schema version", {
+        from = version,
+      })
+    end
+    current = migrated
+    version = current.schema
+    steps = steps + 1
+    if steps > 100 then
+      return err("migration_failed", "migration did not converge")
+    end
+  end
+  local valid = M.validate_session(current)
+  if not valid.ok then
+    return valid
+  end
+  return contracts.ok(current)
 end
 
 local function finish_constructor(result)

@@ -90,13 +90,10 @@ return {
       ctx.eq(start.error.code, contracts.ERROR_CODES.not_implemented)
       ctx.eq(start.error.details.action, "pr-create")
 
-      local thread = commands.dispatch("health")
-      ctx.falsy(thread.ok, "health placeholder")
+      local thread = commands.dispatch("target")
+      ctx.falsy(thread.ok, "target placeholder")
       ctx.eq(thread.error.code, contracts.ERROR_CODES.not_implemented)
-      ctx.eq(thread.error.details.action, "health")
-
-      local health = commands.dispatch("health")
-      ctx.eq(health.error.code, contracts.ERROR_CODES.not_implemented, "health placeholder")
+      ctx.eq(thread.error.details.action, "target")
 
       local start_matches = commands.complete("star", "Review star", #"Review star")
       ctx.truthy(vim.tbl_contains(start_matches, "start"), "action completion")

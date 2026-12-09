@@ -170,6 +170,55 @@ function M.read_session(opts)
   return contracts.ok(doc)
 end
 
+function M.read_session_raw(opts)
+  opts = opts or {}
+  local root_result = M.resolve_root(opts)
+  if not root_result.ok then
+    return root_result
+  end
+  if not ids.is_valid(opts.session_id, "s") then
+    return contracts.err("invalid_request", "session_id must be a session ID")
+  end
+  local doc, read_error = read_json(state_path(root_result.value, opts.session_id))
+  if not doc then
+    if is_missing_error(read_error) then
+      return contracts.err("not_found", "session does not exist", { session = opts.session_id })
+    end
+    return contracts.err("invalid_state", "could not read session state", {
+      session = opts.session_id,
+      error = read_error,
+    })
+  end
+  return contracts.ok(doc)
+end
+
+function M.inspect_session(opts)
+  local raw = M.read_session_raw(opts)
+  if not raw.ok then
+    return raw
+  end
+  local document = raw.value
+  if type(document.schema) == "number" and document.schema > schema.VERSION then
+    return contracts.ok({
+      document = document,
+      schema = document.schema,
+      read_only = true,
+      reason = "newer_schema",
+      supported = schema.VERSION,
+    })
+  end
+  local valid = schema.validate_session(document)
+  if not valid.ok then
+    return valid
+  end
+  return contracts.ok({
+    document = document,
+    schema = document.schema,
+    read_only = false,
+    supported = schema.VERSION,
+  })
+end
+
 function M.list_sessions(opts)
   opts = opts or {}
   local root_result = M.resolve_root(opts)
@@ -504,6 +553,94 @@ local function release_root(root, token)
     return after
   end
   return contracts.ok({ released = true })
+end
+
+function M.migrate_session(opts, callback)
+  opts = opts or {}
+  local root_result = M.resolve_root(opts)
+  if not root_result.ok then
+    callback(root_result)
+    return nil
+  end
+  if not ids.is_valid(opts.session_id, "s") then
+    callback(contracts.err("invalid_request", "migrate_session requires a session ID"))
+    return nil
+  end
+  local root = root_result.value
+  local token = ids.new("l")
+  local owner, acquire_error = acquire_root(root, token)
+  if owner == nil then
+    if acquire_error == "busy" then
+      callback(contracts.err("lock_timeout", "store is locked by another operation"))
+    else
+      callback(acquire_error)
+    end
+    return nil
+  end
+  local raw = read_json(state_path(root, opts.session_id))
+  if not raw then
+    release_root(root, token)
+    callback(contracts.err("not_found", "session does not exist", { session = opts.session_id }))
+    return nil
+  end
+  if type(raw.schema) == "number" and raw.schema > schema.VERSION then
+    release_root(root, token)
+    callback(contracts.err("unsupported_schema", "newer session schemas are read-only", {
+      found = raw.schema,
+      supported = schema.VERSION,
+      read_only = true,
+      reason = "newer_schema",
+    }))
+    return nil
+  end
+  if raw.schema == schema.VERSION then
+    release_root(root, token)
+    callback(contracts.ok({
+      session = raw,
+      migrated = false,
+      from = raw.schema,
+      to = schema.VERSION,
+    }))
+    return nil
+  end
+  local migrated = schema.migrate(raw)
+  if not migrated.ok then
+    release_root(root, token)
+    callback(migrated)
+    return nil
+  end
+  local backup = state_path(root, opts.session_id)
+    .. ".bak."
+    .. tostring(raw.schema)
+    .. "."
+    .. tostring(os.time())
+  local copied, copy_error = vim.uv.fs_copyfile(state_path(root, opts.session_id), backup)
+  if not copied then
+    release_root(root, token)
+    callback(contracts.err("store_io_error", "could not create migration backup", {
+      backup = backup,
+      error = tostring(copy_error),
+    }))
+    return nil
+  end
+  local written = write_state_atomic(root, opts.session_id, migrated.value, token)
+  local released = release_root(root, token)
+  if not written.ok then
+    callback(written)
+    return nil
+  end
+  if not released.ok then
+    callback(released)
+    return nil
+  end
+  callback(contracts.ok({
+    session = migrated.value,
+    migrated = true,
+    from = raw.schema,
+    to = schema.VERSION,
+    backup = backup,
+  }))
+  return nil
 end
 
 function M.release_lock(opts, token)

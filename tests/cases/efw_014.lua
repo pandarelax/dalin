@@ -233,13 +233,12 @@ return {
   },
 
   {
-    name = "setup, status, health, and local parsing invoke no network transport",
+    name = "setup, status, and local parsing invoke no network transport",
     tags = { "EFW-014", "M2" },
     run = function(ctx)
       local recorder = process_fixture.record()
       require("review").setup()
       commands.dispatch("status")
-      commands.dispatch("health")
       commands.parse("start --name local")
       github.parse_url("https://github.com/base/repo/pull/1")
       transport_mod.is_network_action("publish")

@@ -313,6 +313,22 @@ function M.entries(opts)
     return left.id < right.id
   end)
 
+  local limit = opts.max_entries
+  if limit == nil then
+    local ok, root = pcall(require, "review")
+    if ok and root.is_configured() then
+      local configured = root.config()
+      limit = configured.limits and configured.limits.threads or nil
+    end
+  end
+  if limit ~= nil and #entries > limit then
+    return contracts.err("limit_exceeded", "conversation count exceeds the configured limit", {
+      kind = "threads",
+      limit = limit,
+      actual = #entries,
+    })
+  end
+
   return contracts.ok({ entries = entries, count = #entries })
 end
 

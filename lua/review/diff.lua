@@ -113,8 +113,15 @@ end
 
 -- Parse `git diff --raw -z --no-abbrev` output. Paths arrive NUL-delimited and
 -- unquoted, so spaces, Unicode, and newlines survive unchanged.
-function M.parse_raw(stdout)
+function M.parse_raw(stdout, opts)
+  opts = opts or {}
   local tokens = M.split_nul(stdout)
+  if opts.max_files ~= nil and #tokens > opts.max_files * 16 then
+    return contracts.err("limit_exceeded", "diff file list exceeds the configured limit", {
+      kind = "files",
+      limit = opts.max_files,
+    })
+  end
   local entries = {}
   local index = 1
 
@@ -178,8 +185,16 @@ end
 -- Parse `git diff --patch` into per-file sections and hunk rows. Pathname
 -- discovery stays in parse_raw; this function only needs hunk coordinates and
 -- line text.
-function M.parse_patch(stdout)
+function M.parse_patch(stdout, opts)
+  opts = opts or {}
   local lines = vim.split(stdout or "", "\n", { plain = true })
+  if opts.max_lines ~= nil and #lines > opts.max_lines then
+    return contracts.err("limit_exceeded", "diff patch exceeds the configured line limit", {
+      kind = "render_lines",
+      limit = opts.max_lines,
+      actual = #lines,
+    })
+  end
   if #lines > 0 and lines[#lines] == "" then
     table.remove(lines)
   end
@@ -545,11 +560,11 @@ end
 -- Assemble a comparison result from raw metadata, patch text, unmerged paths,
 -- and untracked paths. `opts.root` must be the absolute worktree root.
 function M.build_comparison(opts)
-  local raw = M.parse_raw(opts.raw)
+  local raw = M.parse_raw(opts.raw, { max_files = opts.max_files })
   if not raw.ok then
     return raw
   end
-  local patch = M.parse_patch(opts.patch)
+  local patch = M.parse_patch(opts.patch, { max_lines = opts.max_lines })
   if not patch.ok then
     return patch
   end

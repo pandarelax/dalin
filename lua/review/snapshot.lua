@@ -190,6 +190,13 @@ function M.from_bytes(bytes, opts)
   if type(bytes) ~= "string" then
     return contracts.err("invalid_snapshot", "snapshot bytes must be a string")
   end
+  if opts.max_bytes ~= nil and #bytes > opts.max_bytes then
+    return contracts.err("limit_exceeded", "snapshot content exceeds the configured byte limit", {
+      kind = "snapshot_bytes",
+      limit = opts.max_bytes,
+      actual = #bytes,
+    })
+  end
   local source = opts.source or "worktree"
   local availability = opts.availability or default_availability(source)
   local hash = sha256(bytes)
@@ -268,6 +275,7 @@ function M.read_file(path, opts)
     source = opts.source or "worktree",
     path = opts.path or path,
     availability = opts.availability,
+    max_bytes = opts.max_bytes,
   })
 end
 
@@ -311,6 +319,7 @@ function M.read_buffer(bufnr, opts)
     source = "buffer",
     path = name,
     availability = "buffer_only",
+    max_bytes = opts.max_bytes,
   })
 end
 

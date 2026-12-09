@@ -681,6 +681,28 @@ function M.gc_maintenance(opts, callback)
   end)
 end
 
+function M.health_report(opts, callback)
+  opts = opts or {}
+  require("review.health").health({
+    cwd = opts.cwd or vim.fn.getcwd(),
+    storage_root = opts.storage_root,
+  }, callback)
+end
+
+function M.migrate_session(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    store.migrate_session({
+      storage_root = context.value.root,
+      session_id = opts.session_id or context.value.session.id,
+    }, callback)
+  end)
+end
+
 function M.restore_bundle(opts, callback)
   opts = opts or {}
   if opts.bundle_path == nil and opts.bundle == nil then
@@ -774,6 +796,31 @@ function M.register_commands()
         cwd = vim.fn.getcwd(),
         older_than_days = tonumber(parsed.flags["older-than"]),
         dry_run = parsed.flags["dry-run"] == true,
+      }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("health", {
+    run = function(parsed)
+      M.health_report({
+        cwd = vim.fn.getcwd(),
+        storage_root = parsed.flags["storage-root"],
+      }, function(result)
+        if result.ok then
+          vim.notify("efiew: health ok", vim.log.levels.INFO)
+        else
+          notify_result(result)
+        end
+      end)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("migrate", {
+    run = function(parsed)
+      M.migrate_session({
+        cwd = vim.fn.getcwd(),
+        session_id = parsed.flags.session,
+        storage_root = parsed.flags["storage-root"],
       }, notify_result)
       return contracts.ok({ pending = true })
     end,

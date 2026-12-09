@@ -87,6 +87,8 @@ Stable codes established here:
 | `pending_review_exists` | An existing owned pending review requires explicit reuse or new creation. |
 | `invalid_bundle` | Portable bundle schema, path, object, or identity validation failed. |
 | `bundle_hash_mismatch` | Portable bundle content hash does not match its payload. |
+| `migration_failed` | An explicit schema migration step failed; the previous document remains. |
+| `limit_exceeded` | Configured scan/snapshot/render limit would be exceeded. |
 | `reconciliation_required` | Uncertain in-flight operation needs explicit reconciliation. |
 | `authorization_required` | Provider write invoked without an authorized publish context. |
 | `id_family_mismatch` | REST/GraphQL identity families were mixed incorrectly. |
@@ -1532,6 +1534,41 @@ reachability immediately before each removal; a concurrent new reference wins
 and is retained. Dry-run only reports candidates. The plan reports the schema,
 filter, candidates, protected reasons, and session count for deterministic
 maintenance review.
+
+### 12.22 Migrations, health, limits, and cancellation
+
+Established by EFW-036 in `schema.lua`, `store.lua`, `health.lua`, `config.lua`,
+`snapshot.lua`, and `diff.lua`.
+
+`schema.MIGRATIONS[from]` is an explicit migration registry; no historical
+product schema is invented. `schema.migrate(document)` applies registered steps,
+requires the version to advance, validates the final document, and returns
+`unsupported_schema` (`missing_migration=true`) or `migration_failed` without
+rewriting the input. `store.migrate_session({session_id, storage_root})` takes
+the store lock, refuses newer schemas, writes a `state.json.bak.<old>.<time>`
+copy of the previous document, then atomically writes the migrated state. Any
+step/backup/write failure leaves the previous raw document usable; retry is
+explicit. `:Review migrate --session <id>` and `review-notes migrate --session
+<id>` expose it.
+
+`schema.validate_session` marks newer schemas with `read_only=true`.
+`store.read_session` rejects them for mutations/session selection, while
+`store.inspect_session` returns the raw document plus `read_only=true` without
+touching it. Store transactions also fail before mutation, so editor and CLI
+cannot write newer content. `:Review health`/`review-notes health` perform no
+provider calls: they report Neovim/Git/optional-gh availability/version, config
+and limits, storage existence/writability/lock status, session counts, and
+invalid/newer-schema session codes. No tokens or authorization material are
+read or reported. Missing `gh` is a note, not a local-review blocker.
+
+`config.limits` bounds thread scans (`threads`), diff file scans (`files`),
+snapshot bytes (`snapshot_bytes`), diff bytes (`diff_bytes`), and rendered patch
+lines (`render_lines`); values must be positive integers. `api.entries` returns
+`limit_exceeded` with kind/limit/actual instead of truncating. Snapshot and diff
+parsers accept explicit `max_bytes`/`max_lines`/`max_files` options with the same
+error. Existing async operations remain cancellable; a cancelled store
+transaction returns `cancelled` and never invokes its mutation. Pending timer/job
+handles are stopped by the cancellation path.
 
 ## 13. Headless harness
 

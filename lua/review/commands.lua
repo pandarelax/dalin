@@ -23,6 +23,7 @@ local ACTION_LIST = {
   "help",
   "hunks",
   "import",
+  "migrate",
   "next",
   "pr",
   "pr-create",

@@ -411,6 +411,41 @@ function COMMANDS.report(parsed)
   }))
 end
 
+function COMMANDS.health(parsed)
+  local repository = nil
+  if parsed.flags.repo ~= nil or parsed.flags["storage-root"] == nil then
+    local discovered = discover(parsed.flags)
+    if discovered.ok then
+      repository = discovered.value
+    end
+  end
+  return require("review.health").report({
+    repository = repository,
+    storage_root = parsed.flags["storage-root"],
+  })
+end
+
+function COMMANDS.migrate(parsed)
+  if parsed.flags.session == nil then
+    return contracts.err("invalid_request", "migrate requires --session")
+  end
+  local repository = nil
+  if parsed.flags.repo ~= nil or parsed.flags["storage-root"] == nil then
+    local discovered = discover(parsed.flags)
+    if not discovered.ok then
+      return discovered
+    end
+    repository = discovered.value
+  end
+  return run_async(function(spec, done)
+    return store.migrate_session(spec, done)
+  end, {
+    repository = repository,
+    storage_root = parsed.flags["storage-root"],
+    session_id = parsed.flags.session,
+  }, 30000)
+end
+
 function COMMANDS.export(parsed)
   local context = resolve_context(parsed)
   if not context.ok then

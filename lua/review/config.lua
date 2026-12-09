@@ -18,6 +18,13 @@ local defaults = {
     name = "reviewer",
     kind = "human",
   },
+  limits = {
+    threads = 10000,
+    files = 10000,
+    snapshot_bytes = 10 * 1024 * 1024,
+    diff_bytes = 20 * 1024 * 1024,
+    render_lines = 20000,
+  },
 }
 
 local function copy(value)
@@ -56,10 +63,23 @@ local function validate(candidate)
     return invalid(actor.error.message, actor.error.details)
   end
 
+  if type(candidate.limits) ~= "table" then
+    return invalid("limits must be a table")
+  end
+  local limits = {}
+  for _, key in ipairs({ "threads", "files", "snapshot_bytes", "diff_bytes", "render_lines" }) do
+    local value = candidate.limits[key]
+    if type(value) ~= "number" or value ~= math.floor(value) or value < 1 then
+      return invalid("limits." .. key .. " must be a positive integer", { key = key })
+    end
+    limits[key] = value
+  end
+
   return contracts.ok({
     storage = { root = candidate.storage.root },
     ui = { signs = candidate.ui.signs, preview = candidate.ui.preview },
     actor = actor.value,
+    limits = limits,
   })
 end
 
