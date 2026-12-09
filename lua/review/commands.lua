@@ -157,6 +157,15 @@ function M.actions()
   return vim.deepcopy(ACTION_LIST)
 end
 
+function M.registered_actions()
+  local values = {}
+  for action in pairs(HANDLERS) do
+    values[#values + 1] = action
+  end
+  table.sort(values)
+  return values
+end
+
 function M.help()
   return table.concat({
     "efiew :Review commands",

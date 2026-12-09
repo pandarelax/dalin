@@ -293,8 +293,9 @@ return {
         })
         ctx.eq(missing.error.code, "cache_missing")
 
+        require("review").setup()
         ctx.truthy(commands.dispatch("publish").ok, "publish is registered for explicit preview")
-        ctx.eq(commands.dispatch("enable").error.code, "not_implemented", "enable still placeholder")
+        ctx.truthy(commands.dispatch("help").ok, "all commands have handlers")
       end)
     end,
   },

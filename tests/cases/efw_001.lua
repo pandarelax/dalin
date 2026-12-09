@@ -71,10 +71,11 @@ return {
   },
 
   {
-    name = "command dispatch returns explicit placeholder and parser errors",
+    name = "command dispatch, registered handlers, and parser errors",
     tags = { "EFW-001", "M0" },
     run = function(ctx)
       local commands = require("review.commands")
+      require("review").setup()
 
       local missing = commands.dispatch("")
       ctx.falsy(missing.ok, "empty action")
@@ -85,15 +86,7 @@ return {
       ctx.eq(unknown.error.code, contracts.ERROR_CODES.unknown_action)
       ctx.eq(unknown.error.details.action, "bogus")
 
-      local start = commands.dispatch("  enable  ")
-      ctx.falsy(start.ok, "enable placeholder")
-      ctx.eq(start.error.code, contracts.ERROR_CODES.not_implemented)
-      ctx.eq(start.error.details.action, "enable")
-
-      local thread = commands.dispatch("target")
-      ctx.falsy(thread.ok, "target placeholder")
-      ctx.eq(thread.error.code, contracts.ERROR_CODES.not_implemented)
-      ctx.eq(thread.error.details.action, "target")
+      ctx.truthy(commands.dispatch("help").ok, "registered help handler")
 
       local start_matches = commands.complete("star", "Review star", #"Review star")
       ctx.truthy(vim.tbl_contains(start_matches, "start"), "action completion")

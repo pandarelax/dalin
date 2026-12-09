@@ -1,0 +1,244 @@
+*efiew.txt*   Native code review and conversations for Neovim
+
+==============================================================================
+CONTENTS                                                    *efiew-contents*
+
+1. Overview ................................................ |efiew-overview|
+2. Setup and configuration ................................ |efiew-setup|
+3. Command reference ...................................... |efiew-commands|
+4. Local review and suggestions ........................... |efiew-local|
+5. Agent hand-off ......................................... |efiew-agent|
+6. GitHub read workflows .................................. |efiew-github|
+7. Publication, pending reviews, and recovery ............. |efiew-publish|
+8. PR creation ............................................ |efiew-pr-create|
+9. Export, bundles, restore, and maintenance .............. |efiew-maintenance|
+10. Previews, toggles, and optional Snacks ................ |efiew-ui|
+11. Health, migrations, limits, and troubleshooting ....... |efiew-health|
+12. Evidence and boundaries ............................... |efiew-evidence|
+
+==============================================================================
+1. OVERVIEW                                                 *efiew-overview*
+
+efiew keeps review conversations and drafts local until explicitly exported or
+published. Source bytes are never rewritten by previews or publication. Every
+mutation flows through the domain API and the atomic repository-local store.
+
+Core properties:
+- Durable local drafts and conversations, independent of GitHub availability.
+- Immutable original evidence plus separately resolved current locations.
+- Explicit network entry points: pr, import, publish, pr-create.
+- Explicit publication selection and durable publication journal.
+- No implicit commit, push, checkout, PR retarget, or review submission.
+
+==============================================================================
+2. SETUP AND CONFIGURATION                                   *efiew-setup*
+
+  require("review").setup({
+    storage = { root = nil },          -- nil: <git-common-dir>/review
+    ui = {
+      signs = true,
+      preview = "off",                 -- off | virtual_text | virtual_lines
+      picker = "native",               -- native | snacks
+    },
+    actor = { name = "reviewer", kind = "human" },
+    limits = {
+      threads = 10000,
+      files = 10000,
+      snapshot_bytes = 10 * 1024 * 1024,
+      diff_bytes = 20 * 1024 * 1024,
+      render_lines = 20000,
+    },
+  })
+
+setup() registers commands only. It creates no windows, mappings, namespaces,
+files, jobs, network requests, or picker resources. Snacks is never required at
+setup time.
+
+==============================================================================
+3. COMMAND REFERENCE                                       *efiew-commands*
+
+Local/no-network:
+  :Review start [--commit <oid>] [--base <ref>] [--new] [--resume]
+  :Review sessions [<id>]          list/select a session (never prunes)
+  :Review enable | :Review disable activate/deactivate UI for a session
+  :Review attach | :Review detach attach/detach source buffers
+  :Review target <ref> [--direct|--merge-base]
+  :Review refresh
+  :Review comment [--file] [--type <intent>]
+  :Review suggest
+  :Review apply [--id <comment-id>]
+  :Review thread [--id <id>] | :Review threads [--filter <filter>]
+  :Review reply [--id <id>] | :Review resolve | :Review reopen
+  :Review reanchor
+  :Review next | :Review prev
+  :Review files [--all] | :Review hunks | :Review diff [<path>]
+  :Review explorer
+  :Review reviewed [<path>]
+  :Review delete [--id <id>|--resolved] | :Review undo
+  :Review export [--json|--md] [--out <path>] [--bundle]
+  :Review restore <bundle> [--merge]
+  :Review toggle <signs|preview|resolved>
+  :Review health | :Review migrate --session <id>
+  :Review clear <tombstones|resolved|all|session> [--dry-run]
+  :Review gc [--dry-run] [--older-than <days>]
+  :Review help | :Review status | :Review close
+
+Explicit network:
+  :Review pr <number|url> [--worktree] [--cached]
+  :Review import
+  :Review publish [--dry-run] [--pending] [--new|--reuse <id>]
+                  [--approve|--comment|--request-changes]
+  :Review publish --submit <attempt-id>
+  :Review publish --recover
+  :Review publish --reconcile <attempt-id> --operation <id>
+                  [--node-id <id>|--remote-id <id>] [--evidence <text>]
+  :Review pr-create --base <ref> --head <branch> [--title <text>]
+                  [--body <text>] [--draft-pr] [--remote <name>]
+
+==============================================================================
+4. LOCAL REVIEW AND SUGGESTIONS                              *efiew-local*
+
+Start a session in a repository, then comment on lines, ranges, or whole files.
+Original selected lines/context and current mapping are stored independently.
+Ambiguous or missing anchors remain visible but cannot authorize suggestion
+apply or inline publication.
+
+Suggestions capture original/replacement evidence. Apply runs only in an
+editable local buffer or an owned PR worktree, verifies the live content,
+creates a new undo block, and stores a receipt. Undo restores code but leaves the
+receipt and addressed report as historical evidence. Dirty source buffers and
+owned worktrees are retained on disable/close.
+
+==============================================================================
+5. AGENT HAND-OFF                                             *efiew-agent*
+
+The clean-headless CLI shares the same store/API and never opens UI, publishes,
+applies code, starts agents, or deletes sessions:
+
+  bin/review-notes sessions
+  bin/review-notes show --session <id> --id <thread-id>
+  bin/review-notes add --session <id> --path <path> --start-line <n> --body-file -
+  bin/review-notes reply --session <id> --id <thread-id> --body-file -
+  bin/review-notes report --session <id> --id <thread-id> --state addressed
+  bin/review-notes export --session <id>
+  bin/review-notes health
+  bin/review-notes migrate --session <id>
+  bin/review-notes restore <bundle>
+
+Reports are attributed evidence and never auto-resolve a thread. Reviewers
+remain in control of resolution and publication.
+
+==============================================================================
+6. GITHUB READ WORKFLOWS                                   *efiew-github*
+
+:Review pr resolves the PR destination, fetches immutable head/base objects into
+owned refs, captures a PR revision, imports paginated conversations, and opens
+the review UI. :Review import explicitly refreshes remote state. --cached and
+offline refresh make zero provider requests. Opening a PR does not publish local
+notes or alter the checkout.
+
+==============================================================================
+7. PUBLICATION, PENDING REVIEWS, AND RECOVERY             *efiew-publish*
+
+:Review publish opens a preview: destination/account/head, candidates, blocked
+reasons, independent-operation boundaries, and review event/body. Nothing is
+selected by default. Select operations explicitly and submit; inline comments
+publish as one review batch, summaries as an explicit review body, and
+file/reply/edit/resolve operations independently.
+
+Dry-run may read provider data but creates no attempt and sends no mutation.
+Before writes the plan is revalidated against current head/base and each selected
+payload hash. Drift invalidates the plan.
+
+--pending creates a tracked GitHub pending review without a submission event.
+Independent operations are deferred until explicit submission. Existing owned
+pending reviews require explicit reuse or --new. publish --submit revalidates,
+submits the tracked review, then executes deferred operations.
+
+Lost/uncertain writes are journaled as uncertain. publish --recover converts
+interrupted in-flight operations to uncertain. publish --reconcile requires an
+unambiguous stable remote identity before local visibility changes; another plan
+cannot start while uncertain/in-flight operations remain.
+
+==============================================================================
+8. PR CREATION                                              *efiew-pr-create*
+
+:Review pr-create requires an explicit base and head. It verifies the head
+branch exists remotely and matches the local branch when present. Missing or
+diverged branches return an actionable `git push -u` step and send no push or
+creation mutation. Compose/preview title and body; --draft-pr only sets the
+provider draft flag. Cancelling creates nothing. Lost creation responses are
+recorded under pr-creations/ and must be reconciled before retry. Creation never
+reuses review notes or publishes feedback.
+
+==============================================================================
+9. EXPORT, BUNDLES, RESTORE, AND MAINTENANCE           *efiew-maintenance*
+
+Feedback export is not a restorable archive. Portable bundles include
+efiew.bundle/1 source identity, session/history, referenced snapshot objects,
+and a canonical content hash. Restore validates schema, IDs, safe relative paths,
+object hashes, and content hash before writing state. Default restore uses a
+distinct session identity; local bundles require the destination repository for
+explicit checkout rebinding. Merge is allowed only for compatible non-conflicting
+history.
+
+:Review clear is explicit (never automatic): tombstones, remote-resolved threads,
+or a selected session. Dry-run mutates nothing. :Review gc never deletes
+sessions; it removes unreachable objects, clean unused owned worktrees, missing
+worktree records, and refs/review/* whose session is gone. Reference/dirty/live
+resources are protected with reasons; execution rechecks state before removal.
+
+==============================================================================
+10. PREVIEWS, TOGGLES, AND OPTIONAL SNACKS                      *efiew-ui*
+
+Preview modes: off (default), virtual_text, virtual_lines. Cards render from
+normalized entries only and show original/current uncertainty, disposition,
+comments, reports, and resolution. Full bodies appear for expanded IDs; configured
+render_lines bounds the total. Signs and resolved visibility toggle independently.
+Disable clears preview/sign namespaces and owned pickers.
+
+The optional Snacks picker is loaded lazily only for a picker action requesting
+`picker = "snacks"`. If absent/incompatible it falls back to vim.ui.select with
+an explanation. Picker actions use only enabled domain actions and their normal
+guards; pickers never write store tables.
+
+==============================================================================
+11. HEALTH, MIGRATIONS, LIMITS, AND TROUBLESHOOTING         *efiew-health*
+
+:Review health is offline: Neovim/Git/optional-gh availability/version, config,
+limits, storage existence/writability/lock status, session counts, and
+invalid/newer-schema sessions. It never reads tokens or performs provider calls.
+Missing gh does not block local review.
+
+Newer schema content is inspectable read-only; editor and CLI mutations fail
+before writing. Explicit migration writes a state.json.bak.<old>.<time> backup
+and atomically replaces state only after migration/validation; failures preserve
+the previous raw document. Migration steps are registered in schema.MIGRATIONS.
+
+Configured limits fail with `limit_exceeded` (kind/limit/actual) instead of
+silently truncating. Async operations are cancellable; a cancelled store
+transaction returns `cancelled` and never runs its mutation.
+
+Common issues:
+- No storage root: configure storage.root or run inside a Git repository.
+- No session: :Review start, :Review pr, or :Review sessions <id>.
+- Branch changed: resume explicitly or select a session for the current branch.
+- Dirty worktree: commit/stash or retain it; efiew never force-removes dirty work.
+- Plan stale: review/replan; never blindly retry.
+- Reconciliation required: inspect the journal, reconcile, then retry.
+
+==============================================================================
+12. EVIDENCE AND BOUNDARIES                                 *efiew-evidence*
+
+Automated headless tests cover local review, agent CLI, GitHub import/publication
+journals, pending reviews, PR creation, bundles, maintenance, migrations,
+health/limits/cancellation, previews, and picker fallback with fake providers.
+These tests do not prove live GitHub endpoint behavior, provider-side pending
+review semantics, real UI wrapping/rendering, or manual lifecycle behavior.
+
+The v1 release verdict remains blocked until an explicitly assigned disposable
+owned GitHub destination is available for the live smoke and the manual local/
+agent/PR checklist is recorded. Never treat fake-provider tests or documentation
+as live verification. See docs/release-evidence.md.
+
+vim:tw=78:ts=8:noet:ft=help:norl:

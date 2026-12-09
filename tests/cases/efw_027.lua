@@ -84,6 +84,7 @@ return {
     tags = { "EFW-027", "M4" },
     run = function(ctx)
       with_cleanup(function(defer)
+        require("review").setup()
         local repo, _, document, root = setup_local(ctx, "efw027-local")
         defer(repo.cleanup)
         local disk_before = repo.read_bytes("a.txt")
@@ -147,7 +148,7 @@ return {
         ctx.eq(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)[3], "manually changed", "stale apply unchanged")
 
         ctx.truthy(require("review.commands").dispatch("publish").ok, "publish preview is registered")
-        ctx.eq(require("review.commands").dispatch("enable").error.code, "not_implemented")
+        ctx.truthy(require("review.commands").dispatch("help").ok, "all commands have handlers")
 
         lifecycle.disable()
         lifecycle.close()

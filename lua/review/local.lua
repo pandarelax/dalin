@@ -729,6 +729,162 @@ function M.toggle_presentation(opts, callback)
   end)
 end
 
+function M.enable_session(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    callback(lifecycle.activate({
+      session_id = context.value.session.id,
+      storage_root = context.value.root,
+    }))
+  end)
+end
+
+function M.sessions_command(opts, callback)
+  opts = opts or {}
+  return git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
+    if not found.ok then
+      callback(found)
+      return
+    end
+    local repository = found.value
+    if opts.id ~= nil then
+      return session.select({ repository = repository, session_id = opts.id }, function(selected)
+        if not selected.ok then
+          callback(selected)
+          return
+        end
+        lifecycle.activate({ repository = repository })
+        callback(selected)
+      end)
+    end
+    callback(session.list({ repository = repository }))
+  end)
+end
+
+function M.target_session(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    session.target({
+      repository = context.value.repository,
+      session_id = context.value.session.id,
+      base = opts.base,
+      policy = opts.policy,
+    }, callback)
+  end)
+end
+
+function M.threads_command(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local filters = {}
+    local filter = opts.filter
+    if filter == "drafts" then
+      filters.draft_only = true
+    elseif filter == "resolved" then
+      filters.resolution = "resolved"
+    elseif filter == "open" or filter == nil then
+      filters.resolution = "open"
+    elseif filter == "uncertain" then
+      filters.anchor_state = "ambiguous"
+    end
+    local entries = api.entries({
+      session = context.value.session.id,
+      storage_root = context.value.root,
+    })
+    if not entries.ok then
+      callback(entries)
+      return
+    end
+    local panel = explorer.open_explorer({
+      session = context.value.session.id,
+      storage_root = context.value.root,
+      changed_files = opts.changed_files or {},
+      filters = filters,
+    })
+    callback(contracts.ok({ panel = panel.value, count = entries.value.count, filter = filter }))
+  end)
+end
+
+function M.open_hunks(opts, callback)
+  opts = opts or {}
+  return M.open_diff(opts, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    local moved = require("review.ui.diff").next_hunk(result.value.bufnr)
+    callback(contracts.ok({ bufnr = result.value.bufnr, hunk = moved.value }))
+  end)
+end
+
+function M.navigate(opts, callback)
+  opts = opts or {}
+  local direction = opts.direction or 1
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local entries = api.entries({
+      session = context.value.session.id,
+      storage_root = context.value.root,
+      resolution = "open",
+    })
+    if not entries.ok then
+      callback(entries)
+      return
+    end
+    local current = vim.api.nvim_buf_get_name(0)
+    local relative = current ~= "" and overlay_path(context.value.repository.root, current) or nil
+    local line = vim.api.nvim_win_get_cursor(0)[1]
+    local list = entries.value.entries
+    if #list == 0 then
+      callback(contracts.ok({ cancelled = true }))
+      return
+    end
+    local index = nil
+    if relative ~= nil then
+      for position, entry in ipairs(list) do
+        if entry.path == relative
+          and entry.start_line ~= nil
+          and (direction > 0 and entry.start_line > line or direction < 0 and entry.start_line < line)
+        then
+          index = position
+          break
+        end
+      end
+    end
+    if index == nil then
+      index = direction > 0 and 1 or #list
+    end
+    local target = list[index]
+    local absolute = context.value.repository.root .. "/" .. target.path
+    if vim.api.nvim_buf_get_name(0) ~= absolute then
+      vim.cmd.edit(vim.fn.fnameescape(absolute))
+    end
+    if target.start_line ~= nil then
+      pcall(vim.api.nvim_win_set_cursor, 0, { target.start_line, 0 })
+    end
+    callback(contracts.ok({
+      entry_id = target.id,
+      path = target.path,
+      line = target.start_line,
+    }))
+  end)
+end
+
 function M.health_report(opts, callback)
   opts = opts or {}
   require("review.health").health({
@@ -827,6 +983,55 @@ function M.register_commands()
   commands.register("export", async_handler("export_feedback"))
   commands.register("suggest", async_handler("suggest"))
   commands.register("apply", async_handler("apply_suggestion"))
+  commands.register("enable", async_handler("enable_session"))
+  commands.register("sessions", {
+    run = function(parsed)
+      M.sessions_command({
+        cwd = vim.fn.getcwd(),
+        id = parsed.positionals[1] or parsed.flags.session,
+      }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("target", {
+    run = function(parsed)
+      M.target_session({
+        cwd = vim.fn.getcwd(),
+        session_id = parsed.flags.session,
+        base = parsed.positionals[1] or parsed.flags.base,
+        policy = parsed.flags["merge-base"] and "merge-base" or "direct",
+      }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("threads", {
+    run = function(parsed)
+      M.threads_command({
+        cwd = vim.fn.getcwd(),
+        session_id = parsed.flags.session,
+        filter = parsed.flags.filter,
+      }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("hunks", {
+    run = function(parsed)
+      M.open_hunks({ cwd = vim.fn.getcwd(), session_id = parsed.flags.session }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("next", {
+    run = function(parsed)
+      M.navigate({ cwd = vim.fn.getcwd(), session_id = parsed.flags.session, direction = 1 }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("prev", {
+    run = function(parsed)
+      M.navigate({ cwd = vim.fn.getcwd(), session_id = parsed.flags.session, direction = -1 }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
   commands.register("clear", {
     run = function(parsed)
       M.clear_maintenance({
