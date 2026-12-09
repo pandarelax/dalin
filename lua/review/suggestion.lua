@@ -221,4 +221,103 @@ function M.encode(replacement_lines)
   return table.concat(lines, "\n")
 end
 
+function M.find_suggestion(thread, comment_id)
+  for _, comment in ipairs(thread.comments or {}) do
+    if (comment_id == nil or comment.id == comment_id) and comment.suggestion ~= nil then
+      return comment
+    end
+  end
+  return nil
+end
+
+local function buffer_lines(bufnr, start_line, end_line)
+  return vim.api.nvim_buf_get_lines(bufnr, start_line - 1, end_line, false)
+end
+
+local function same_lines(left, right)
+  if #left ~= #right then
+    return false
+  end
+  for index = 1, #left do
+    if left[index] ~= right[index] then
+      return false
+    end
+  end
+  return true
+end
+
+-- Verify live buffer content against the immutable payload and current anchor.
+function M.verify_live(thread, comment, bufnr)
+  local payload = comment.suggestion
+  if not payload then
+    return contracts.err("invalid_action", "comment has no suggestion payload")
+  end
+  if thread.anchor.side ~= "content" then
+    return contracts.err("unsupported_side", "only content-side suggestions can be applied", {
+      side = thread.anchor.side,
+    })
+  end
+  local current = thread.anchor.current
+  if current.state ~= "exact" and current.state ~= "mapped" then
+    return contracts.err("anchor_ambiguous", "suggestion anchor is not confidently mapped", {
+      state = current.state,
+    })
+  end
+  if current.availability ~= "saved" and current.availability ~= "buffer_only" then
+    return contracts.err("invalid_action", "anchor content is not editable", {
+      availability = current.availability,
+    })
+  end
+  if current.start_line == nil or current.end_line == nil then
+    return contracts.err("anchor_ambiguous", "suggestion has no canonical range")
+  end
+  if #payload.replacement_lines > 0 then
+    local replacement_end = current.start_line + #payload.replacement_lines - 1
+    if vim.api.nvim_buf_line_count(bufnr) >= replacement_end then
+      local replaced = buffer_lines(bufnr, current.start_line, replacement_end)
+      if same_lines(replaced, payload.replacement_lines) then
+        return contracts.ok({ already_applied = true, start_line = current.start_line, end_line = replacement_end })
+      end
+    end
+  end
+  local lines = buffer_lines(bufnr, current.start_line, current.end_line)
+  if same_lines(lines, payload.replacement_lines) then
+    return contracts.ok({ already_applied = true, start_line = current.start_line, end_line = current.end_line })
+  end
+  if not same_lines(lines, payload.original_lines) then
+    return contracts.err("source_modified", "live buffer no longer matches the suggestion original", {
+      path = current.path,
+      start_line = current.start_line,
+      end_line = current.end_line,
+    })
+  end
+  return contracts.ok({
+    already_applied = false,
+    start_line = current.start_line,
+    end_line = current.end_line,
+    original_lines = payload.original_lines,
+    replacement_lines = payload.replacement_lines,
+  })
+end
+
+function M.apply_to_buffer(bufnr, start_line, end_line, replacement_lines)
+  local before = snapshot.read_buffer(bufnr)
+  if not before.ok then
+    return before
+  end
+  pcall(vim.cmd, "let &undolevels = &undolevels")
+  vim.api.nvim_buf_set_lines(bufnr, start_line - 1, end_line, false, replacement_lines)
+  local after = snapshot.read_buffer(bufnr)
+  if not after.ok then
+    return after
+  end
+  return contracts.ok({
+    before_hash = before.value.id,
+    after_hash = after.value.id,
+    start_line = start_line,
+    end_line = end_line,
+    replacement_lines = vim.deepcopy(replacement_lines),
+  })
+end
+
 return M

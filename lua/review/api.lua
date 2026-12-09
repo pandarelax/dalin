@@ -9,6 +9,9 @@ local session = require("review.session")
 local store = require("review.store")
 local thread_ops = require("review.thread")
 local reviewed = require("review.reviewed")
+local suggestion = require("review.suggestion")
+local ids = require("review.id")
+local schema = require("review.schema")
 
 local M = {}
 
@@ -151,6 +154,7 @@ local function entry_for(document, thread)
     addressed = disposition,
     reports = reports,
     historical_report_count = historical_count,
+    applications = vim.deepcopy(thread.applications or {}),
     deleted = deleted,
     deleted_at = thread.deleted_at,
     remote = thread.remote,
@@ -378,6 +382,188 @@ function M.reviewed(request)
   return reviewed.query(document.value, request)
 end
 
+function M.apply_suggestion(request, callback)
+  local base = normalize_request(request)
+  if not base.ok then
+    callback(base)
+    return nil
+  end
+  local root = store.resolve_root(request)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  local loaded = store.read_session({ storage_root = root.value, session_id = base.value.session })
+  if not loaded.ok then
+    callback(loaded)
+    return nil
+  end
+  local document = loaded.value
+  if request.expected_generation ~= nil and document.generation ~= request.expected_generation then
+    callback(contracts.err("conflict", "session generation changed", {
+      expected = request.expected_generation,
+      actual = document.generation,
+    }))
+    return nil
+  end
+  if document.source.kind ~= "local" or document.comparison.content_source ~= "worktree" then
+    callback(contracts.err("immutable_source", "suggestion apply requires an editable local worktree", {
+      source = document.source.kind,
+      content_source = document.comparison.content_source,
+    }))
+    return nil
+  end
+  local thread = thread_ops.find_thread(document, request.thread_id)
+  if not thread then
+    callback(contracts.err("not_found", "thread does not exist", { thread = request.thread_id }))
+    return nil
+  end
+  local comment = suggestion.find_suggestion(thread, request.comment_id)
+  if not comment then
+    callback(contracts.err("invalid_action", "thread has no applicable suggestion"))
+    return nil
+  end
+  local path = (thread.anchor.current and thread.anchor.current.path)
+    or thread.anchor.original.path
+  local root_path = request.root or document.source.root
+  if document.source.root and request.root and vim.fn.fnamemodify(document.source.root, ":p") ~= vim.fn.fnamemodify(request.root, ":p") then
+    callback(contracts.err("checkout_mismatch", "suggestion apply target is a different checkout"))
+    return nil
+  end
+  local target = root_path .. "/" .. path
+  local bufnr = request.bufnr
+  if bufnr == nil or not vim.api.nvim_buf_is_valid(bufnr) then
+    bufnr = vim.fn.bufnr(target)
+    if bufnr == -1 then
+      bufnr = vim.fn.bufadd(target)
+    end
+    vim.fn.bufload(bufnr)
+  end
+  if vim.api.nvim_buf_get_name(bufnr) ~= "" then
+    local actual = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":p")
+    if actual ~= vim.fn.fnamemodify(target, ":p") then
+      callback(contracts.err("checkout_mismatch", "buffer is not the intended editable file", {
+        expected = target,
+        actual = actual,
+      }))
+      return nil
+    end
+  end
+
+  local current_snapshot = require("review.snapshot").read_buffer(bufnr)
+  if current_snapshot.ok then
+    for _, application in ipairs(thread.applications or {}) do
+      if application.comment_id == comment.id
+        and application.after_hash == current_snapshot.value.id
+      then
+        callback(contracts.ok({
+          entry = entry_for(document, thread),
+          already_applied = true,
+          application = application,
+        }))
+        return nil
+      end
+    end
+  end
+
+  if not vim.bo[bufnr].modified and thread.anchor.current.snapshot_id then
+    local saved = require("review.snapshot").read_file(target, { source = "worktree", path = path })
+    if saved.ok and saved.value.id ~= thread.anchor.current.snapshot_id then
+      callback(contracts.err("source_modified", "file changed on disk since the anchor was resolved", {
+        path = path,
+        expected = thread.anchor.current.snapshot_id,
+        actual = saved.value.id,
+      }))
+      return nil
+    end
+  end
+
+  local verified = suggestion.verify_live(thread, comment, bufnr)
+  if not verified.ok then
+    callback(verified)
+    return nil
+  end
+  if verified.value.already_applied then
+    callback(contracts.ok({
+      entry = entry_for(document, thread),
+      already_applied = true,
+    }))
+    return nil
+  end
+
+  local applied = suggestion.apply_to_buffer(
+    bufnr,
+    verified.value.start_line,
+    verified.value.end_line,
+    verified.value.replacement_lines
+  )
+  if not applied.ok then
+    callback(applied)
+    return nil
+  end
+
+  local transaction = store.transaction({
+    storage_root = root.value,
+    session_id = document.id,
+    request_id = base.value.request_id,
+    expected_generation = document.generation,
+    mutate = function(latest)
+      local latest_thread = thread_ops.find_thread(latest, thread.id)
+      if not latest_thread then
+        return contracts.err("not_found", "thread disappeared before receipt")
+      end
+      latest_thread.applications = latest_thread.applications or {}
+      latest_thread.applications[#latest_thread.applications + 1] = {
+        id = ids.new("x"),
+        comment_id = comment.id,
+        before_hash = applied.value.before_hash,
+        after_hash = applied.value.after_hash,
+        start_line = applied.value.start_line,
+        end_line = applied.value.end_line,
+        replacement_lines = applied.value.replacement_lines,
+        actor = base.value.actor,
+        revision_id = latest.current_revision_id,
+        applied_at = schema.now(),
+        saved = false,
+      }
+      local report = schema.new_report({
+        actor = base.value.actor,
+        state = "addressed",
+        body = "Suggestion applied to the editor buffer.",
+        inspected_revision_id = latest.current_revision_id,
+        resulting_hashes = { [path] = applied.value.after_hash },
+      })
+      if report.ok then
+        report.value.applicable_to_current = true
+        report.value.verified = true
+        latest_thread.addressed_reports = latest_thread.addressed_reports or {}
+        latest_thread.addressed_reports[#latest_thread.addressed_reports + 1] = report.value
+      end
+      latest_thread.updated_at = schema.now()
+      return contracts.ok({ document = latest })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(contracts.err("receipt_failed", "suggestion applied but receipt was not persisted", {
+        applied = true,
+        before_hash = applied.value.before_hash,
+        after_hash = applied.value.after_hash,
+        cause = result.error,
+      }))
+      return
+    end
+    local latest_thread = thread_ops.find_thread(result.value.document, thread.id)
+    callback(contracts.ok({
+      entry = latest_thread and entry_for(result.value.document, latest_thread) or nil,
+      applied = true,
+      before_hash = applied.value.before_hash,
+      after_hash = applied.value.after_hash,
+      saved = false,
+    }))
+  end)
+  return transaction
+end
+
 local function unavailable(feature, ticket)
   return contracts.not_implemented(feature, ticket)
 end
@@ -388,10 +574,6 @@ end
 
 function M.hunks()
   return unavailable("hunks", "EFW-010")
-end
-
-function M.apply_suggestion()
-  return unavailable("apply_suggestion", "EFW-025")
 end
 
 function M.export(request)

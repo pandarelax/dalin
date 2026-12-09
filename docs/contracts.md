@@ -78,6 +78,9 @@ Stable codes established here:
 | `cache_missing` | Cached/offline PR operation has no existing session data. |
 | `invalid_report_revision` | Agent report references an unknown revision. |
 | `unsaved_overlay` | Agent tried to certify unsaved buffer-only evidence. |
+| `immutable_source` | Mutation/apply requested on a non-editable source. |
+| `receipt_failed` | Code mutation succeeded but its receipt was not persisted. |
+| `already_applied` | Suggestion content is already present (idempotent retry). |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -1189,6 +1192,36 @@ original_bytes?)` is executable only for content-side suggestions whose original
 bytes are supplied and hashed; otherwise raw Markdown remains readable but can
 never become an executable replacement. Export already carries the shared
 payload (original/replacement lines, original hash/snapshot, fences).
+
+### 12.11 Guarded suggestion apply
+
+Established by EFW-025 in `suggestion.lua`/`api.lua`.
+
+`api.apply_suggestion({session, storage_root|repository, thread_id,
+comment_id?, bufnr?, expected_generation?, request_id}, callback)` applies only
+to an editable local worktree:
+
+- source must be `local` + `worktree`; PR/commit/index sources return
+  `immutable_source`;
+- anchor side must be `content`; old-side returns `unsupported_side`;
+- current anchor must be `exact`/`mapped`, with editable availability and a
+  canonical range; otherwise `anchor_ambiguous`/`invalid_action`;
+- live buffer lines must match the payload's immutable `original_lines`;
+  otherwise `source_modified`. External disk changes and wrong checkouts are
+  detected before mutation.
+- Replacement is applied to the actual buffer without writing disk, as one undo
+  unit. Unsaved work outside the range is preserved and the buffer remains
+  modified.
+- `{}` deletes the range; `{""}` replaces it with one blank line.
+- A repeated apply detects the recorded after-hash or replacement content and
+  returns `already_applied` without duplicating text.
+
+A successful apply appends an application receipt (comment, before/after hashes,
+range, replacement, actor, revision, time, `saved=false`) and an addressed
+report; it never changes reviewer resolution. Undo/redo changes current buffer
+content but does not erase receipts. If receipt persistence fails after text
+mutation, the API returns `receipt_failed` with `applied=true` and hashes; a
+retry reconciles by detecting the replacement instead of applying again.
 
 ## 13. Headless harness
 
