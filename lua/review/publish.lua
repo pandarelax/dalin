@@ -169,6 +169,11 @@ function M.build_plan(opts)
   for _, id in ipairs(opts.selected_comment_ids or {}) do
     selected_comments[id] = true
   end
+  if opts.all_candidates == true then
+    for _, thread in ipairs(document.threads or {}) do
+      selected_threads[thread.id] = true
+    end
+  end
   local include_summary = opts.include_summary == true
   local account = context.account
 
@@ -201,7 +206,7 @@ function M.build_plan(opts)
           start_line = start_line,
           end_line = end_line,
           body = comment_body(comment),
-        }, "independent")
+        }, "independent", { thread_id = thread.id, comment_id = comment.id })
         summary[#summary + 1] = summary_op
         operations[#operations + 1] = summary_op
       else
@@ -262,7 +267,7 @@ function M.build_plan(opts)
               local summary_op = operation("summary", {
                 path = current.path or thread.anchor.original.path,
                 body = comment_body(comment),
-              }, "independent")
+              }, "independent", { thread_id = thread.id, comment_id = comment.id })
               summary[#summary + 1] = summary_op
               operations[#operations + 1] = summary_op
             else
@@ -355,9 +360,14 @@ function M.build_plan(opts)
     blocked = blocked_items,
     summary = summary,
   }
+  local selected_thread_ids = vim.tbl_keys(selected_threads)
+  local selected_comment_ids = vim.tbl_keys(selected_comments)
+  table.sort(selected_thread_ids)
+  table.sort(selected_comment_ids)
   return contracts.ok({
     schema = "efiew.publication-plan/1",
     id = ids.new("p"),
+    session_id = document.id,
     payload_hash = hash(plan_payload),
     destination = plan_payload.destination,
     revision = plan_payload.revision,
@@ -365,6 +375,12 @@ function M.build_plan(opts)
     operations = operations,
     blocked = blocked_items,
     summary = summary,
+    selection = {
+      thread_ids = selected_thread_ids,
+      comment_ids = selected_comment_ids,
+      include_summary = include_summary,
+      all_candidates = opts.all_candidates == true,
+    },
     selects_all_by_default = false,
   })
 end
@@ -402,6 +418,196 @@ function M.plan(opts, callback)
   end
   callback(contracts.err("invalid_request", "publication planning requires provider context or transport/locator"))
   return nil
+end
+
+function M.operation_key(operation)
+  if type(operation) ~= "table" then
+    return nil
+  end
+  local payload = operation.payload or {}
+  return table.concat({
+    operation.kind or "",
+    tostring(operation.thread_id or ""),
+    tostring(operation.comment_id or ""),
+    tostring(payload.path or ""),
+    tostring(payload.line or payload.start_line or ""),
+    tostring(payload.side or ""),
+  }, "|")
+end
+
+local function selection_set(value)
+  local result = {}
+  if type(value) ~= "table" then
+    return result
+  end
+  for key, item in pairs(value) do
+    if type(key) == "number" then
+      if type(item) == "string" then
+        result[item] = true
+      end
+    elseif type(key) == "string" and (item == true or item == 1) then
+      result[key] = true
+    end
+  end
+  return result
+end
+
+function M.selected_operations(plan, selection)
+  selection = selection or {}
+  local by_id = selection_set(selection.operation_ids)
+  local by_key = selection_set(selection.keys)
+  local selected = {}
+  for _, operation in ipairs(plan.operations or {}) do
+    local key = M.operation_key(operation)
+    if by_id[operation.id] or by_key[key] then
+      selected[#selected + 1] = operation
+    end
+  end
+  return selected
+end
+
+function M.preview(opts, callback)
+  opts = opts or {}
+  local function build(context)
+    local base_opts = vim.deepcopy(opts)
+    base_opts.context = context
+    base_opts.all_candidates = true
+    base_opts.include_summary = false
+    local base = M.build_plan(base_opts)
+    if not base.ok then
+      callback(base)
+      return
+    end
+    local summary_opts = vim.deepcopy(base_opts)
+    summary_opts.include_summary = true
+    local summary = M.build_plan(summary_opts)
+    callback(contracts.ok({
+      plan = base.value,
+      summary_plan = summary.ok and summary.value or nil,
+      summary_error = summary.ok and nil or summary.error,
+    }))
+  end
+  if opts.context then
+    build(opts.context)
+    return nil
+  end
+  if opts.transport and opts.locator then
+    return M.fetch_context(opts.transport, opts.locator, opts, function(context)
+      if not context.ok then
+        callback(context)
+        return
+      end
+      build(context.value)
+    end)
+  end
+  callback(contracts.err("invalid_request", "publication preview requires provider context or transport/locator"))
+  return nil
+end
+
+local function plan_selection(plan, selection)
+  local source = plan.selection or {}
+  local thread_ids = vim.deepcopy(source.thread_ids or {})
+  local comment_ids = vim.deepcopy(source.comment_ids or {})
+  if #thread_ids == 0 and #comment_ids == 0 then
+    local seen_threads = {}
+    local seen_comments = {}
+    for _, operation in ipairs(plan.operations or {}) do
+      if operation.thread_id and not seen_threads[operation.thread_id] then
+        seen_threads[operation.thread_id] = true
+        thread_ids[#thread_ids + 1] = operation.thread_id
+      end
+      if operation.comment_id and not seen_comments[operation.comment_id] then
+        seen_comments[operation.comment_id] = true
+        comment_ids[#comment_ids + 1] = operation.comment_id
+      end
+    end
+  end
+  return {
+    thread_ids = thread_ids,
+    comment_ids = comment_ids,
+    include_summary = selection.include_summary == true or source.include_summary == true,
+    all_candidates = source.all_candidates == true,
+  }
+end
+
+function M.revalidate(opts)
+  opts = opts or {}
+  local plan = opts.plan
+  local selection = opts.selection or {}
+  if type(plan) ~= "table" then
+    return contracts.err("invalid_request", "revalidation requires a publication plan")
+  end
+  local selected = M.selected_operations(plan, selection)
+  if #selected == 0 then
+    return contracts.err("selection_required", "select at least one feedback operation to publish")
+  end
+  local plan_scope = plan_selection(plan, selection)
+  local rebuilt = M.build_plan({
+    session_id = opts.session_id or plan.session_id,
+    storage_root = opts.storage_root,
+    repository = opts.repository,
+    context = opts.context,
+    selected_thread_ids = plan_scope.thread_ids,
+    selected_comment_ids = plan_scope.comment_ids,
+    include_summary = plan_scope.include_summary,
+    all_candidates = plan_scope.all_candidates,
+    event = opts.event or plan.event,
+  })
+  if not rebuilt.ok then
+    return rebuilt
+  end
+  local fresh_plan = rebuilt.value
+  if fresh_plan.destination.hostname ~= plan.destination.hostname
+    or fresh_plan.destination.owner ~= plan.destination.owner
+    or fresh_plan.destination.repo ~= plan.destination.repo
+    or fresh_plan.destination.number ~= plan.destination.number
+    or fresh_plan.destination.account ~= plan.destination.account
+  then
+    return contracts.err("plan_stale", "publication destination or account changed after preview", {
+      reason = "destination_changed",
+    })
+  end
+  local stale = M.validate_plan(plan, opts.context)
+  if not stale.ok then
+    return stale
+  end
+  local fresh_by_key = {}
+  for _, operation in ipairs(fresh_plan.operations or {}) do
+    fresh_by_key[M.operation_key(operation)] = operation
+  end
+  local fresh_selected = {}
+  for _, operation in ipairs(selected) do
+    local key = M.operation_key(operation)
+    local current = fresh_by_key[key]
+    if current == nil then
+      return contracts.err("plan_stale", "selected feedback no longer exists in the plan", {
+        reason = "operation_missing",
+        operation_id = operation.id,
+        key = key,
+      })
+    end
+    if current.payload_hash ~= operation.payload_hash then
+      return contracts.err("plan_stale", "selected feedback changed after preview", {
+        reason = "payload_changed",
+        operation_id = operation.id,
+        key = key,
+        planned_hash = operation.payload_hash,
+        current_hash = current.payload_hash,
+      })
+    end
+    fresh_selected[#fresh_selected + 1] = current
+  end
+  if #fresh_selected ~= #selected then
+    return contracts.err("plan_stale", "selected feedback set changed after preview", {
+      reason = "selection_changed",
+    })
+  end
+  return contracts.ok({
+    plan = fresh_plan,
+    operations = selected,
+    current_operations = fresh_selected,
+    scope = plan_scope,
+  })
 end
 
 local function find_attempt(document, attempt_id)
@@ -490,6 +696,8 @@ function M.begin_attempt(plan, opts, callback)
           visibility = operation.visibility,
           dependencies = operation.dependencies or {},
           payload = operation.payload,
+          thread_id = operation.thread_id,
+          comment_id = operation.comment_id,
         }
       end
       document.publication_attempts = document.publication_attempts or {}
@@ -672,6 +880,40 @@ function M.mark_failed(opts, callback)
   end)
 end
 
+function M.mark_uncertain(opts, callback)
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  return store.transaction({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+    mutate = function(document)
+      local attempt = find_attempt(document, opts.attempt_id)
+      local operation = attempt and find_operation(attempt, opts.operation_id)
+      if not operation then
+        return contracts.err("operation_not_found", "publication operation does not exist")
+      end
+      if operation.state == "acknowledged" then
+        return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
+      end
+      operation.state = "uncertain"
+      operation.error = opts.error
+      operation.uncertain_at = schema.now()
+      attempt.updated_at = schema.now()
+      attempt.state = attempt_state(attempt)
+      return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({ operation = result.value.value.operation }))
+  end)
+end
+
 -- Convert interrupted in-flight operations into uncertain state. Call on
 -- restart/disable before any retry. No transport request is made here.
 function M.recover_in_flight(opts, callback)
@@ -774,6 +1016,478 @@ function M.list_attempts(opts, callback)
   end
   callback(contracts.ok(vim.deepcopy(loaded.value.publication_attempts or {})))
   return nil
+end
+
+local function write_context(context)
+  local value = vim.deepcopy(context or {})
+  value.authorized = true
+  value.event = value.event or "COMMENT"
+  return value
+end
+
+local function transport_uncertain(error)
+  if type(error) ~= "table" then
+    return false
+  end
+  local details = error.details or {}
+  if details.uncertain == true or details.in_flight == true then
+    return true
+  end
+  return error.code == "cancelled" or error.code == "network_error"
+end
+
+function M.apply_acknowledgements(opts, callback)
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  return store.transaction({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+    mutate = function(document)
+      local attempt = find_attempt(document, opts.attempt_id)
+      if not attempt then
+        return contracts.err("attempt_not_found", "publication attempt does not exist")
+      end
+      local bound = {}
+      for _, operation in ipairs(attempt.operations or {}) do
+        if operation.state == "acknowledged" and operation.remote then
+          local thread = operation.thread_id and require("review.thread").find_thread(document, operation.thread_id)
+          local comment = nil
+          if operation.comment_id then
+            local _, found = require("review.thread").find_comment(document, operation.comment_id)
+            comment = found
+          end
+          if operation.kind == "resolve_thread" and thread and thread.remote then
+            thread.remote.last_observed_resolution = operation.remote.resolved == true
+            thread.remote.resolved = operation.remote.resolved == true
+            bound[#bound + 1] = operation.id
+          elseif operation.kind == "summary" and comment then
+            comment.remote = comment.remote or {}
+            comment.remote.hostname = operation.payload and operation.payload.hostname or comment.remote.hostname
+            comment.remote.node_id = operation.remote.node_id or comment.remote.node_id
+            comment.remote.review_id = operation.remote.rest_id or operation.remote.review_id
+            comment.visibility = "remote"
+            bound[#bound + 1] = operation.id
+          elseif operation.kind == "edit_comment" and comment then
+            comment.remote = comment.remote or {}
+            comment.remote.last_observed_body = comment.body
+            comment.remote.body = comment.body
+            bound[#bound + 1] = operation.id
+          elseif comment and operation.remote.node_id then
+            local remote = vim.deepcopy(comment.remote or {})
+            remote.hostname = operation.payload and operation.payload.hostname or remote.hostname
+            remote.node_id = operation.remote.node_id
+            remote.rest_id = operation.remote.rest_id or remote.rest_id
+            remote.url = operation.remote.url or remote.url
+            remote.author = comment.author and comment.author.name or remote.author
+            remote.body = comment.body
+            remote.last_observed_body = comment.body
+            if operation.payload and operation.payload.thread_node_id then
+              remote.thread_node_id = operation.payload.thread_node_id
+            end
+            comment.remote = remote
+            comment.visibility = "remote"
+            bound[#bound + 1] = operation.id
+          end
+        end
+      end
+      return contracts.ok({ document = document, value = { bound = bound } })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({ bound = result.value.value.bound }))
+  end)
+end
+
+local function execute_operations(opts, context, operations, attempt, callback)
+  local context_write = write_context(context)
+  local base = {
+    session_id = opts.session_id or opts.plan.session_id,
+    storage_root = opts.storage_root,
+    repository = opts.repository,
+    attempt_id = attempt.id,
+  }
+  local results = {
+    acknowledged = {},
+    uncertain = {},
+    failed = {},
+  }
+  local aborted = nil
+
+  local function record(kind, operation, error, done)
+    local request = vim.tbl_extend("force", {}, base)
+    request.operation_id = operation.id
+    request.error = error
+    local method = kind == "uncertain" and M.mark_uncertain or M.mark_failed
+    method(request, function(result)
+      if not result.ok then
+        aborted = result
+        callback(result)
+        return
+      end
+      results[kind][#results[kind] + 1] = {
+        operation_id = operation.id,
+        kind = operation.kind,
+        error = error,
+      }
+      done()
+    end)
+  end
+
+  local function claim(list, done)
+    local send = {}
+    local index = 1
+    local function step()
+      if aborted then
+        return
+      end
+      if index > #list then
+        done(send)
+        return
+      end
+      local operation = list[index]
+      index = index + 1
+      local request = vim.tbl_extend("force", {}, base)
+      request.operation_id = operation.id
+      M.claim_operation(request, function(result)
+        if not result.ok then
+          aborted = result
+          callback(result)
+          return
+        end
+        local value = result.value.value
+        if value.send then
+          send[#send + 1] = operation
+        elseif value.acknowledged then
+          results.acknowledged[#results.acknowledged + 1] = {
+            operation_id = operation.id,
+            kind = operation.kind,
+            already = true,
+          }
+        elseif value.uncertain or value.in_flight then
+          results.uncertain[#results.uncertain + 1] = {
+            operation_id = operation.id,
+            kind = operation.kind,
+            reason = value.reconciliation_required and "reconciliation_required" or "in_flight",
+          }
+        end
+        step()
+      end)
+    end
+    step()
+  end
+
+  local run_independents
+  local run_summaries
+
+  local function done_all()
+    if aborted then
+      callback(aborted)
+      return
+    end
+    M.apply_acknowledgements(base, function(applied)
+      if not applied.ok then
+        callback(applied)
+        return
+      end
+      M.get_attempt(base, function(latest)
+        if not latest.ok then
+          callback(latest)
+          return
+        end
+        callback(contracts.ok({
+          attempt = latest.value,
+          acknowledged = results.acknowledged,
+          uncertain = results.uncertain,
+          failed = results.failed,
+          bound = applied.value.bound,
+        }))
+      end)
+    end)
+  end
+
+  local batch = {}
+  local summaries = {}
+  local independents = {}
+  for _, operation in ipairs(operations) do
+    if operation.kind == "inline_comment" then
+      batch[#batch + 1] = operation
+    elseif operation.kind == "summary" then
+      summaries[#summaries + 1] = operation
+    else
+      independents[#independents + 1] = operation
+    end
+  end
+
+  local function mark_many(list, error, next_step)
+    local kind = transport_uncertain(error) and "uncertain" or "failed"
+    local index = 1
+    local function step()
+      if aborted then
+        return
+      end
+      if index > #list then
+        next_step()
+        return
+      end
+      local operation = list[index]
+      index = index + 1
+      record(kind, operation, error, step)
+    end
+    step()
+  end
+
+  local function acknowledge_bindings(list, bindings, review_id, next_step)
+    local by_operation = {}
+    for _, binding in ipairs(bindings or {}) do
+      by_operation[binding.operation_id] = binding
+    end
+    local index = 1
+    local function step()
+      if aborted then
+        return
+      end
+      if index > #list then
+        next_step()
+        return
+      end
+      local operation = list[index]
+      index = index + 1
+      local binding = by_operation[operation.id]
+      if binding == nil or binding.acknowledged ~= true or binding.remote == nil then
+        record("uncertain", operation, {
+          code = "provider_invalid_response",
+          message = binding and binding.reason or "missing response binding",
+        }, step)
+        return
+      end
+      local remote = vim.deepcopy(binding.remote)
+      remote.review_id = review_id or remote.review_id
+      local request = vim.tbl_extend("force", {}, base)
+      request.operation_id = operation.id
+      request.remote = remote
+      request.body_hash = hash(operation.payload)
+      M.acknowledge(request, function(result)
+        if not result.ok then
+          aborted = result
+          callback(result)
+          return
+        end
+        results.acknowledged[#results.acknowledged + 1] = {
+          operation_id = operation.id,
+          kind = operation.kind,
+          remote = remote,
+        }
+        step()
+      end)
+    end
+    step()
+  end
+
+  run_independents = function(start)
+    start = start or 1
+    if start > #independents then
+      done_all()
+      return
+    end
+    local operation = independents[start]
+    claim({ operation }, function(send)
+      if aborted or send == nil then
+        return
+      end
+      if #send == 0 then
+        run_independents(start + 1)
+        return
+      end
+      require("review.providers.github_write").send_operation(
+        operation,
+        context_write,
+        opts.transport,
+        function(result)
+          if not result.ok then
+            mark_many({ operation }, result.error, function()
+              run_independents(start + 1)
+            end)
+            return
+          end
+          local remote = vim.deepcopy(result.value.remote or {})
+          local request = vim.tbl_extend("force", {}, base)
+          request.operation_id = operation.id
+          request.remote = remote
+          request.body_hash = hash(operation.payload)
+          M.acknowledge(request, function(ack)
+            if not ack.ok then
+              aborted = ack
+              callback(ack)
+              return
+            end
+            results.acknowledged[#results.acknowledged + 1] = {
+              operation_id = operation.id,
+              kind = operation.kind,
+              remote = remote,
+            }
+            run_independents(start + 1)
+          end)
+        end
+      )
+    end)
+  end
+
+  run_summaries = function()
+    if #summaries == 0 then
+      run_independents()
+      return
+    end
+    claim(summaries, function(send)
+      if aborted or send == nil then
+        return
+      end
+      if #send == 0 then
+        run_independents()
+        return
+      end
+      require("review.providers.github_write").send_summaries(
+        send,
+        context_write,
+        opts.transport,
+        function(result)
+          if not result.ok then
+            mark_many(send, result.error, run_independents)
+            return
+          end
+          acknowledge_bindings(
+            send,
+            result.value.bindings,
+            result.value.review and result.value.review.rest_id,
+            run_independents
+          )
+        end
+      )
+    end)
+  end
+
+  if #batch == 0 then
+    run_summaries()
+    return nil
+  end
+  claim(batch, function(send)
+    if aborted or send == nil then
+      return
+    end
+    if #send == 0 then
+      run_summaries()
+      return
+    end
+    require("review.providers.github_write").send_batch(
+      send,
+      context_write,
+      opts.transport,
+      function(result)
+        if not result.ok then
+          mark_many(send, result.error, run_summaries)
+          return
+        end
+        acknowledge_bindings(
+          send,
+          result.value.bindings,
+          result.value.review and result.value.review.rest_id,
+          run_summaries
+        )
+      end
+    )
+  end)
+  return nil
+end
+
+local function resolve_context(opts, callback)
+  if type(opts.context) == "table" then
+    callback(contracts.ok(opts.context))
+    return nil
+  end
+  local locator = opts.locator
+  if locator == nil and opts.plan then
+    locator = opts.plan.destination
+  end
+  if opts.transport and locator then
+    return M.fetch_context(opts.transport, locator, opts, callback)
+  end
+  callback(contracts.err(
+    "invalid_request",
+    "publication requires provider context or transport/locator"
+  ))
+  return nil
+end
+
+function M.submit(opts, callback)
+  opts = opts or {}
+  local plan = opts.plan
+  if type(plan) ~= "table" or type(plan.operations) ~= "table" then
+    callback(contracts.err("invalid_request", "publication submit requires a plan"))
+    return nil
+  end
+  return resolve_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local context_value = vim.deepcopy(context.value)
+    context_value.authorized = true
+    context_value.event = plan.event or context_value.event
+    local revalidated = M.revalidate({
+      plan = plan,
+      selection = opts.selection,
+      context = context_value,
+      session_id = opts.session_id or plan.session_id,
+      storage_root = opts.storage_root,
+      repository = opts.repository,
+      event = opts.event,
+    })
+    if not revalidated.ok then
+      callback(revalidated)
+      return
+    end
+    if opts.dry_run == true then
+      callback(contracts.ok({
+        dry_run = true,
+        plan = plan,
+        operations = revalidated.value.operations,
+        destination = plan.destination,
+        revision = plan.revision,
+        event = plan.event,
+      }))
+      return
+    end
+    if opts.transport == nil then
+      callback(contracts.err("invalid_request", "publication writes require an explicit transport"))
+      return
+    end
+    local attempt_plan = vim.deepcopy(plan)
+    attempt_plan.operations = revalidated.value.operations
+    M.begin_attempt(attempt_plan, {
+      session_id = opts.session_id or plan.session_id,
+      storage_root = opts.storage_root,
+      repository = opts.repository,
+      request_id = opts.request_id,
+      expected_generation = opts.expected_generation,
+    }, function(began)
+      if not began.ok then
+        callback(began)
+        return
+      end
+      execute_operations(
+        opts,
+        context_value,
+        revalidated.value.operations,
+        began.value.attempt,
+        callback
+      )
+    end)
+  end)
 end
 
 

@@ -1367,6 +1367,48 @@ Capability/permission/validation/rate-limit/cancellation errors propagate
 unchanged for journal recovery. No branch push/checkout/retarget/Git operation
 is sent; the adapter only calls the provider transport.
 
+### 12.17 Publication preview, selection, and explicit submission
+
+Established by EFW-031 in `publish.lua`, `publication.lua`, and
+`ui/publication.lua`.
+
+`publish.preview({session_id, storage_root|repository, context|transport+locator,
+...})` performs only provider reads and returns both an all-candidate `plan`
+(with `include_summary=false`) and a `summary_plan` alternative. Plans carry
+stable session/destination/revision/event, candidate operations with payload
+hashes and visibility boundaries, blocked reasons, and the selection scope used
+to build them. No candidate is selected by default.
+
+`ui.publication` renders destination/account/head/base/event, candidate
+operations, independent-operation boundaries, and blocked alternatives in a
+narrow/long-safe scratch buffer. It starts with nothing selected and requires
+an explicit submit; `t` toggles an operation, `S` switches to the explicit
+summary fallback (off-diff/buffer-only feedback becomes summary operations
+instead of silently downgrading), `s` submits, and `q` cancels without mutation.
+Disable removes only the owned preview buffer/window; drafts and journal state
+remain.
+
+`publish.submit({plan, selection = {keys|operation_ids, include_summary?},
+context|transport+locator, transport, dry_run?, ...})`:
+
+- rejects empty selection with `selection_required`; there is no publish-all.
+- re-fetches current provider context when given transport/locator, then checks
+  destination/account, reviewed head/base, and each selected operation's
+  payload hash against a freshly rebuilt plan. Any drift returns `plan_stale`
+  (`payload_changed`, `operation_missing`, `destination_changed`, or changed
+  head/base) before a journal attempt or write exists.
+- `dry_run=true` performs the same read/validation path, returns the eligible
+  selection, and creates no attempt or mutation. Offline export remains
+  available.
+- otherwise begins a durable `p_` attempt and claims/executes only selected
+  operations: inline comments as one review batch, summary operations as one
+  explicit review body, file/reply/edit/resolve operations independently.
+- acknowledges returned identities, marks ambiguous/missing bindings or
+  cancelled/network-uncertain writes `uncertain`, and marks definitive errors
+  `failed`. Successful siblings remain acknowledged. Only acknowledged feedback
+  changes local visibility to `remote`; unselected drafts and failed/uncertain
+  operations remain local.
+
 ## 13. Headless harness
 
 Run from any current directory:

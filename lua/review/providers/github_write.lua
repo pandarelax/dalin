@@ -135,6 +135,58 @@ function M.send_batch(operations, context, transport, callback)
   end)
 end
 
+function M.send_summaries(operations, context, transport, callback)
+  local auth_error = authorized(context)
+  if auth_error then
+    callback(auth_error)
+    return nil
+  end
+  local bodies = {}
+  for _, operation in ipairs(operations) do
+    if operation.kind ~= "summary" then
+      callback(contracts.err("invalid_request", "summary batch can contain only summary operations"))
+      return nil
+    end
+    bodies[#bodies + 1] = (operation.payload and operation.payload.body) or ""
+  end
+  return transport.rest_write("POST", base_path(context) .. "/reviews", {
+    commit_id = context.head_oid,
+    event = context.event or "COMMENT",
+    body = table.concat(bodies, "\n\n"),
+  }, {
+    hostname = context.hostname,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    local data = result.value.data or {}
+    local review_id = rest_id(data.id)
+    local bindings = {}
+    for _, operation in ipairs(operations) do
+      bindings[#bindings + 1] = {
+        operation_id = operation.id,
+        acknowledged = true,
+        remote = {
+          node_id = data.node_id,
+          rest_id = review_id,
+          url = data.html_url,
+        },
+        review_id = review_id,
+      }
+    end
+    callback(contracts.ok({
+      review = {
+        rest_id = review_id,
+        node_id = data.node_id,
+        state = data.state,
+        url = data.html_url,
+      },
+      bindings = bindings,
+    }))
+  end)
+end
+
 function M.send_file_comment(operation, context, transport, callback)
   local auth_error = authorized(context)
   if auth_error then
@@ -266,6 +318,9 @@ function M.send_operation(operation, context, transport, callback)
     return M.send_edit(operation, context, transport, callback)
   elseif operation.kind == "resolve_thread" then
     return M.send_resolution(operation, context, transport, callback)
+  elseif operation.kind == "summary" then
+    callback(contracts.err("invalid_request", "summary operations must be sent as a batch"))
+    return nil
   elseif operation.kind == "inline_comment" then
     callback(contracts.err("invalid_request", "inline comments must be sent as a review batch"))
     return nil
