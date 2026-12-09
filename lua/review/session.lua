@@ -9,6 +9,7 @@ local fs = require("review.fs")
 local git = require("review.git")
 local ids = require("review.id")
 local schema = require("review.schema")
+local refresh = require("review.refresh")
 local snapshot = require("review.snapshot")
 local store = require("review.store")
 
@@ -786,6 +787,12 @@ end
 
 local function apply_revision(operation, root, repository, session, candidate, snapshots, comparison)
   local expected = session.generation
+  local candidates = {}
+  for _, descriptor in ipairs(snapshots or {}) do
+    if descriptor.path ~= nil then
+      candidates[descriptor.path] = descriptor
+    end
+  end
   local transaction = store.transaction({
     storage_root = root,
     session_id = session.id,
@@ -806,6 +813,11 @@ local function apply_revision(operation, root, repository, session, candidate, s
       if put_error then
         return put_error
       end
+      refresh.document(document, {
+        root = root,
+        repository = repository,
+        candidates = candidates,
+      })
       return contracts.ok({
         document = document,
         value = { appended = appended, revision_id = document.current_revision_id },

@@ -68,3 +68,28 @@
 - Reviewed marks and some maintenance/creation records still use their owner
   policy paths; they were not moved onto the transaction object path in this
   patch.
+
+## LP-03 — one refresh/anchor/read-model path
+
+- Replaced the hand-built quadratic LCS matrix with `vim.text.diff(...,
+  {result_type="indices"})`; anchor policy (ambiguity, replacement/deletion,
+  context, sides, renames) remains in the resolver.
+- Added `lua/review/refresh.lua` and integrated it into revision refresh/target
+  commits: all thread anchors are re-resolved against candidate snapshots,
+  original evidence remains untouched, and report applicability is refreshed.
+- LP-03 tests: insert-above mapping, original-coordinate retention, repeated
+  text ambiguity, deletion uncertainty, 50k-line mapping, and read-model
+  aliasing.
+- Full suite: 162 passed, 0 failed.
+- Production metric change: 49 → 50 files; 20,553 → 20,646 physical;
+  19,243 → 19,334 nonblank. Net growth is the refresh coordinator; the LCS
+  matrix and its operation table were removed.
+
+### LP-03 remaining
+
+- GitHub import still uses its provider-specific merge normalization rather
+  than calling the local refresh coordinator; the remote path already carries
+  provider-current/outdated state, but the two paths should be unified when the
+  provider boundary is reduced.
+- Extmark candidates are still read from saved content; unsaved overlay
+  resolution remains separate by design.

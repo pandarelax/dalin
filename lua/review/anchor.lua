@@ -10,8 +10,6 @@ local snapshot = require("review.snapshot")
 
 local M = {}
 
-local MAX_DIFF_CELLS = 4000000
-
 local function sha256_id(bytes)
   return "sha256:" .. vim.fn.sha256(bytes)
 end
@@ -64,68 +62,50 @@ local function validate_range(start_line, end_line)
   return range.value, nil
 end
 
-local function lcs_ops(original, candidate)
-  local n = #original
-  local m = #candidate
-  if n * m > MAX_DIFF_CELLS then
-    return nil
-  end
-
-  local dp = {}
-  for i = 0, n do
-    dp[i] = {}
-    for j = 0, m do
-      dp[i][j] = 0
+local function diff_mapping(original_lines, candidate_lines)
+  local function text(lines)
+    if #lines == 0 then
+      return ""
     end
+    return table.concat(lines, "\n") .. "\n"
   end
-  for i = n - 1, 0, -1 do
-    for j = m - 1, 0, -1 do
-      if original[i + 1] == candidate[j + 1] then
-        dp[i][j] = dp[i + 1][j + 1] + 1
-      else
-        dp[i][j] = math.max(dp[i + 1][j], dp[i][j + 1])
-      end
+  local before = text(original_lines)
+  local after = text(candidate_lines)
+  local ok, hunks = pcall(vim.text.diff, before, after, { result_type = "indices" })
+  if not ok or type(hunks) ~= "table" then
+    return nil, "diff_failed"
+  end
+  local mapping = {}
+  local old_cursor = 1
+  local new_cursor = 1
+  for _, hunk in ipairs(hunks) do
+    local start_a, count_a, start_b, count_b = unpack(hunk)
+    start_a = start_a or 0
+    start_b = start_b or 0
+    count_a = count_a or 0
+    count_b = count_b or 0
+    local old_start = count_a == 0 and (start_a + 1) or start_a
+    local new_start = count_b == 0 and (start_b + 1) or start_b
+    while old_cursor < old_start do
+      mapping[old_cursor] = new_cursor
+      old_cursor = old_cursor + 1
+      new_cursor = new_cursor + 1
     end
+    old_cursor = old_start + count_a
+    new_cursor = new_start + count_b
   end
-
-  local ops = {}
-  local i = 0
-  local j = 0
-  while i < n and j < m do
-    if original[i + 1] == candidate[j + 1] then
-      ops[#ops + 1] = { kind = "equal", old = i + 1, new = j + 1 }
-      i = i + 1
-      j = j + 1
-    elseif dp[i + 1][j] >= dp[i][j + 1] then
-      ops[#ops + 1] = { kind = "delete", old = i + 1 }
-      i = i + 1
-    else
-      ops[#ops + 1] = { kind = "insert", new = j + 1 }
-      j = j + 1
-    end
+  while old_cursor <= #original_lines do
+    mapping[old_cursor] = new_cursor
+    old_cursor = old_cursor + 1
+    new_cursor = new_cursor + 1
   end
-  while i < n do
-    ops[#ops + 1] = { kind = "delete", old = i + 1 }
-    i = i + 1
-  end
-  while j < m do
-    ops[#ops + 1] = { kind = "insert", new = j + 1 }
-    j = j + 1
-  end
-  return ops
+  return mapping
 end
 
 local function map_range(original_lines, candidate_lines, start_line, end_line)
-  local ops = lcs_ops(original_lines, candidate_lines)
-  if ops == nil then
-    return nil, "diff_too_large"
-  end
-
-  local mapping = {}
-  for _, op in ipairs(ops) do
-    if op.kind == "equal" then
-      mapping[op.old] = op.new
-    end
+  local mapping, map_reason = diff_mapping(original_lines, candidate_lines)
+  if mapping == nil then
+    return nil, map_reason
   end
 
   local mapped_start = mapping[start_line]
@@ -173,6 +153,7 @@ local function map_range(original_lines, candidate_lines, start_line, end_line)
     end_line = mapped_end,
   }
 end
+
 
 local function occurrences(candidate_lines, selected, before, after)
   local matches = {}
