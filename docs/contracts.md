@@ -1600,6 +1600,30 @@ unresolved. Successful creation returns the standard PR locator only and never
 publishes review feedback, runs GraphQL review mutations, pushes, or changes the
 local checkout.
 
+### 12.24 Optional previews and presentation toggles
+
+Established by EFW-038 in `render/preview.lua`, `render/extmarks.lua`, and
+`:Review toggle`.
+
+`preview.configure` supports `off`, `virtual_text`, and `virtual_lines`;
+`:Review toggle preview` cycles them and `--value` can set an explicit mode.
+`preview.render(buffer, entries, {expanded_ids?, max_lines?})` consumes only
+normalized API entries. It skips deleted, ambiguous/missing/unmapped,
+unavailable, and (unless enabled) resolved entries. Virtual text/line cards show
+type/path/line, resolution, anchor confidence, disposition, bounded comment
+bodies, and report counts. Full multi-line bodies appear only for expanded
+thread IDs; ASCII output is used throughout. `config.limits.render_lines` bounds
+the total card lines and the result reports `truncated=true` instead of silently
+claiming completeness.
+
+`signs` is independent of preview mode: disabling it removes extmark sign_text
+while retaining optional highlights. `resolved` toggles whether resolved cards
+are rendered. Previews use a separate namespace and never change source bytes,
+undo state, cursor position, window options, or a user's custom statuscolumn.
+`lifecycle.disable()` clears both preview and sign namespaces. Off remains the
+default and the full native workflow works with all previews disabled; manual
+narrow/wrapped-window visual checks remain a release-checklist activity.
+
 ## 13. Headless harness
 
 Run from any current directory:

@@ -294,7 +294,7 @@ return {
         ctx.eq(missing.error.code, "cache_missing")
 
         ctx.truthy(commands.dispatch("publish").ok, "publish is registered for explicit preview")
-        ctx.eq(commands.dispatch("toggle").error.code, "not_implemented", "toggle still placeholder")
+        ctx.eq(commands.dispatch("enable").error.code, "not_implemented", "enable still placeholder")
       end)
     end,
   },

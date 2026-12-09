@@ -166,7 +166,7 @@ return {
 
         require("review").setup()
         ctx.eq(commands.dispatch("nope").error.code, "unknown_action")
-        ctx.eq(commands.dispatch("toggle").error.code, "not_implemented")
+        ctx.eq(commands.dispatch("enable").error.code, "not_implemented")
         ctx.eq(commands.parse("start --new --name \"Second review\"").value.flags.name, "Second review")
         ctx.eq(commands.parse("start --commit abc").value.flags.commit, "abc")
       end)

@@ -29,6 +29,12 @@ function M.setup(opts)
   state.config = resolved.value
   state.configured = true
 
+  require("review.render.preview").configure({
+    mode = resolved.value.ui.preview,
+    signs = resolved.value.ui.signs,
+    max_lines = resolved.value.limits.render_lines,
+  })
+
   local commands = require("review.commands")
   commands.register_command()
   require("review.lifecycle").register_commands(commands)

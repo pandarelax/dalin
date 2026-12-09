@@ -83,6 +83,7 @@ local VALUE_FLAGS = {
   ["hostname"] = true,
   ["owner"] = true,
   ["repo"] = true,
+  ["value"] = true,
 }
 
 local BOOLEAN_FLAGS = {

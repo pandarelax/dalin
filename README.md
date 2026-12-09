@@ -25,7 +25,7 @@ EFW-032 tracked pending reviews/deferred operations, EFW-033 end-to-end
 publication/recovery gate (M5), and EFW-034 portable session bundles/validated
 restoration, and EFW-035 explicit clear/GC maintenance, and EFW-036 migrations/offline
 health/limits/cancellation hardening, and EFW-037 explicit PR creation from
-pushed branches.
+pushed branches, and EFW-038 optional previews/presentation toggles.
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)

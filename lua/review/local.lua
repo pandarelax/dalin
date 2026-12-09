@@ -681,6 +681,54 @@ function M.gc_maintenance(opts, callback)
   end)
 end
 
+function M.toggle_presentation(opts, callback)
+  opts = opts or {}
+  local preview = require("review.render.preview")
+  local name = opts.name or opts.toggle
+  if name == nil then
+    callback(contracts.err("invalid_request", "toggle requires signs, preview, or resolved"))
+    return nil
+  end
+  local changed = preview.toggle(name, opts.value)
+  if not changed.ok then
+    callback(changed)
+    return nil
+  end
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local entries = api.entries({
+      session = context.value.session.id,
+      storage_root = context.value.root,
+      include_deleted = false,
+    })
+    if not entries.ok then
+      callback(entries)
+      return
+    end
+    local bufnr = vim.api.nvim_get_current_buf()
+    local path = vim.api.nvim_buf_get_name(bufnr)
+    local relative = path ~= "" and overlay_path(context.value.repository.root, path) or nil
+    local visible = {}
+    for _, entry in ipairs(entries.value.entries) do
+      if relative == nil or entry.path == relative then
+        visible[#visible + 1] = entry
+      end
+    end
+    require("review.render.extmarks").refresh(bufnr, visible)
+    local rendered = preview.render(bufnr, visible, {
+      max_lines = require("review").config().limits.render_lines,
+    })
+    callback(contracts.ok({
+      presentation = changed.value,
+      render = rendered.ok and rendered.value or nil,
+      error = rendered.ok and nil or rendered.error,
+    }))
+  end)
+end
+
 function M.health_report(opts, callback)
   opts = opts or {}
   require("review.health").health({
@@ -821,6 +869,27 @@ function M.register_commands()
         cwd = vim.fn.getcwd(),
         session_id = parsed.flags.session,
         storage_root = parsed.flags["storage-root"],
+      }, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  })
+  commands.register("toggle", {
+    run = function(parsed)
+      local name = parsed.positionals[1]
+      if name == nil then
+        if parsed.flags.signs then
+          name = "signs"
+        elseif parsed.flags.preview then
+          name = "preview"
+        elseif parsed.flags.resolved then
+          name = "resolved"
+        end
+      end
+      M.toggle_presentation({
+        cwd = vim.fn.getcwd(),
+        session_id = parsed.flags.session,
+        name = name,
+        value = parsed.flags.value,
       }, notify_result)
       return contracts.ok({ pending = true })
     end,

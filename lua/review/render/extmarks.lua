@@ -8,6 +8,7 @@ local M = {}
 local namespace = vim.api.nvim_create_namespace("efiew_overlays")
 local by_buffer = {}
 local enabled = true
+local signs_enabled = true
 
 function M.set_enabled(value)
   enabled = value == true
@@ -15,6 +16,14 @@ end
 
 function M.is_enabled()
   return enabled
+end
+
+function M.set_signs_enabled(value)
+  signs_enabled = value == true
+end
+
+function M.signs_enabled()
+  return signs_enabled
 end
 
 function M.namespace()
@@ -51,14 +60,17 @@ function M.project(bufnr, entry)
     return nil
   end
   local end_row = math.min(current.end_line, line_count)
-  local id = vim.api.nvim_buf_set_extmark(bufnr, namespace, current.start_line - 1, 0, {
+  local options = {
     end_row = end_row,
     end_col = 0,
-    sign_text = "!",
-    sign_hl_group = "DiagnosticWarn",
     hl_group = "Visual",
     priority = 10,
-  })
+  }
+  if signs_enabled then
+    options.sign_text = "!"
+    options.sign_hl_group = "DiagnosticWarn"
+  end
+  local id = vim.api.nvim_buf_set_extmark(bufnr, namespace, current.start_line - 1, 0, options)
   by_buffer[bufnr] = by_buffer[bufnr] or {}
   by_buffer[bufnr][entry.id] = id
   return id

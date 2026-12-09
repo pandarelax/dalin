@@ -85,10 +85,10 @@ return {
       ctx.eq(unknown.error.code, contracts.ERROR_CODES.unknown_action)
       ctx.eq(unknown.error.details.action, "bogus")
 
-      local start = commands.dispatch("  toggle  ")
-      ctx.falsy(start.ok, "toggle placeholder")
+      local start = commands.dispatch("  enable  ")
+      ctx.falsy(start.ok, "enable placeholder")
       ctx.eq(start.error.code, contracts.ERROR_CODES.not_implemented)
-      ctx.eq(start.error.details.action, "toggle")
+      ctx.eq(start.error.details.action, "enable")
 
       local thread = commands.dispatch("target")
       ctx.falsy(thread.ok, "target placeholder")

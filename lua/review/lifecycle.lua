@@ -254,6 +254,9 @@ function M.activate(opts)
   state.active = true
   state.session_id = document.id
   state.generation = document.generation
+  require("review.render.extmarks").set_signs_enabled(
+    require("review.render.preview").signs()
+  )
   if state.namespace == nil then
     state.namespace = vim.api.nvim_create_namespace("efiew_review")
   end
@@ -355,6 +358,7 @@ function M.disable()
   close_timers()
   clear_namespaces()
   pcall(require("review.render.extmarks").clear_all)
+  pcall(require("review.render.preview").clear_all)
   close_windows()
   close_buffers()
 
