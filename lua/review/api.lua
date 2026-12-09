@@ -394,8 +394,8 @@ function M.apply_suggestion()
   return unavailable("apply_suggestion", "EFW-025")
 end
 
-function M.export()
-  return unavailable("export", "EFW-021")
+function M.export(request)
+  return require("review.export").run(request)
 end
 
 function M.jump()

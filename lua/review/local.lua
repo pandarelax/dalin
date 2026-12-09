@@ -474,6 +474,33 @@ function M.toggle_reviewed(opts, callback)
   end)
 end
 
+function M.export_feedback(opts, callback)
+  opts = opts or {}
+  if opts.bundle then
+    callback(contracts.not_implemented("export --bundle", "EFW-034"))
+    return nil
+  end
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local result = api.export({
+      session = context.value.session.id,
+      storage_root = context.value.root,
+      out = opts.out,
+      format = opts.format,
+      resolution = opts.resolution,
+      include_resolved = opts.include_resolved,
+      include_deleted = opts.include_deleted,
+      path = opts.path,
+      anchor_state = opts.anchor_state,
+      disposition = opts.disposition,
+    })
+    callback(result)
+  end)
+end
+
 local function async_handler(function_name)
   return {
     run = function(parsed)
@@ -492,6 +519,9 @@ local function async_handler(function_name)
         body = parsed.flags.body,
         file = parsed.flags.file,
         range = parsed.range,
+        out = parsed.flags.out,
+        format = parsed.flags.json and "json" or (parsed.flags.md and "markdown" or nil),
+        bundle = parsed.flags.bundle == true,
         cwd = vim.fn.getcwd(),
       }
       M[function_name](opts, notify_result)
@@ -515,6 +545,7 @@ function M.register_commands()
   commands.register("diff", async_handler("open_diff"))
   commands.register("reanchor", async_handler("reanchor"))
   commands.register("reviewed", async_handler("toggle_reviewed"))
+  commands.register("export", async_handler("export_feedback"))
 end
 
 return M

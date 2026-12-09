@@ -1094,6 +1094,31 @@ Explorer file rows display `[reviewed]` or an invalidation reason from the same
 domain result used by exports. PR head/base changes invalidate marks through the
 same comparison identity.
 
+### 12.7 Feedback export
+
+Established by EFW-021 in `lua/review/export.lua`, `export/json.lua`, and
+`export/markdown.lua`.
+
+`api.export({session, storage_root|repository, ...filters, out?, format?})`
+builds a versioned envelope (`schema = "efiew.feedback/1"`) containing session
+identity, generation, current revision, source/comparison, filters, filtered
+normalized threads, and reviewed validity. Defaults export unresolved (`open`)
+threads and exclude deleted threads; explicit filters support resolved,
+deleted, path, type, scope, disposition, anchor state, or explicit IDs.
+
+Each thread retains immutable original evidence and current resolution, comments
+with author/visibility/edit-delete markers, raw Markdown, suggestion payloads,
+agent reports with inspected revision + historical/applicable flags, conflicts,
+remote bindings, and availability. Buffer-only and missing/ambiguous locations
+are labelled explicitly. Reports/reviewed state come from the same domain
+results used by UI/CLI.
+
+JSON encoding is deterministic (recursively sorted object keys, no wall-clock
+timestamp). Markdown groups by file and thread, includes IDs/context/state,
+uses backtick-safe fences, and renders suggestion payloads. Exports are offline
+and create no files unless an explicit `out` destination plus `json`/`markdown`
+format is supplied. Portable bundle/restore remains EFW-034.
+
 ## 13. Headless harness
 
 Run from any current directory:
