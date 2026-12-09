@@ -69,6 +69,7 @@ local VALUE_FLAGS = {
   ["expected-generation"] = true,
   ["storage-root"] = true,
   ["request-id"] = true,
+  ["body"] = true,
 }
 
 local BOOLEAN_FLAGS = {

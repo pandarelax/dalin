@@ -273,9 +273,9 @@ return {
         local detached = commands.dispatch("detach")
         ctx.truthy(detached.ok, "detach handler")
 
-        ctx.eq(commands.dispatch("start").error.code, "not_implemented")
+        ctx.eq(commands.dispatch("pr").error.code, "not_implemented")
         ctx.eq(commands.dispatch("nope").error.code, "unknown_action")
-        ctx.eq(commands.dispatch("comment").error.code, "not_implemented")
+        ctx.eq(commands.dispatch("suggest").error.code, "not_implemented")
         ctx.truthy(commands.dispatch("help").ok, "help handler")
       end)
     end,

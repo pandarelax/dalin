@@ -32,6 +32,7 @@ function M.setup(opts)
   local commands = require("review.commands")
   commands.register_command()
   require("review.lifecycle").register_commands(commands)
+  require("review.local").register_commands()
   return contracts.ok(vim.deepcopy(state.config))
 end
 

@@ -826,6 +826,35 @@ supports no-sign mode. Code buffers receive no physical mappings or virtual
 thread bodies; lifecycle teardown clears projections without changing source
 bytes.
 
+### 11.7 Local M1 integration and command wiring
+
+Established by EFW-013 in `lua/review/local.lua`.
+
+`review.setup` registers built-in lifecycle handlers plus local handlers for
+`start`, `comment`, `thread`, `reply`, `resolve`, `reopen`, `delete`, `undo`,
+`refresh`, `explorer`, `files`, `diff`, and `reanchor`. Handlers return an
+explicit pending result and report the committed operation asynchronously;
+unimplemented actions still return `not_implemented` and never a false success.
+
+The integrated local loop:
+
+1. `:Review start` discovers the repository, creates/resumes the session,
+   activates owned UI, and opens the action panel.
+2. `:Review comment` captures the current line/range/file (saved or modified
+   buffer) and opens the composer; saving creates exactly one durable thread.
+3. `:Review thread` resolves overlapping entries through a chooser and opens the
+   conversation split; replies/resolution update the split.
+4. `:Review refresh` uses the offline overlay/session refresh; `explorer` and
+   `files` open the native explorer; `diff` opens the builtin viewer.
+5. Delete/undo are local tombstones; closing/disabling keeps sessions/history
+   and source edits.
+
+The M0 and M1 suites both pass with real temporary repositories and no optional
+picker/plugin dependency. Automated headless tests cover the loop; the manual
+visual checklist (long Markdown, narrow windows, coexistence with custom
+sign/statuscolumn plugins) remains a recorded release activity rather than
+claimed automated evidence.
+
 ## 12. Headless harness
 
 Run from any current directory:

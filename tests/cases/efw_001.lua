@@ -85,15 +85,15 @@ return {
       ctx.eq(unknown.error.code, contracts.ERROR_CODES.unknown_action)
       ctx.eq(unknown.error.details.action, "bogus")
 
-      local start = commands.dispatch("  start  ")
-      ctx.falsy(start.ok, "start placeholder")
+      local start = commands.dispatch("  pr  ")
+      ctx.falsy(start.ok, "pr placeholder")
       ctx.eq(start.error.code, contracts.ERROR_CODES.not_implemented)
-      ctx.eq(start.error.details.action, "start")
+      ctx.eq(start.error.details.action, "pr")
 
-      local thread = commands.dispatch("thread --id t_1")
-      ctx.falsy(thread.ok, "thread placeholder")
+      local thread = commands.dispatch("health")
+      ctx.falsy(thread.ok, "health placeholder")
       ctx.eq(thread.error.code, contracts.ERROR_CODES.not_implemented)
-      ctx.eq(thread.error.details.action, "thread")
+      ctx.eq(thread.error.details.action, "health")
 
       local health = commands.dispatch("health")
       ctx.eq(health.error.code, contracts.ERROR_CODES.not_implemented, "health placeholder")

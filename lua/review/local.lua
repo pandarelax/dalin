@@ -1,0 +1,496 @@
+-- Local M1 integration: command handlers and a complete native review loop.
+
+local anchor = require("review.anchor")
+local api = require("review.api")
+local commands = require("review.commands")
+local composer = require("review.ui.composer")
+local contracts = require("review.contracts")
+local diff_ui = require("review.ui.diff")
+local explorer = require("review.ui.explorer")
+local git = require("review.git")
+local ids = require("review.id")
+local lifecycle = require("review.lifecycle")
+local overlay = require("review.overlay")
+local session = require("review.session")
+local snapshot = require("review.snapshot")
+local store = require("review.store")
+local thread_view = require("review.ui.thread")
+
+local M = {}
+
+local function notify_result(result)
+  if not result.ok then
+    vim.notify("efiew: " .. result.error.message, vim.log.levels.ERROR)
+    return
+  end
+  vim.notify("efiew: done", vim.log.levels.INFO)
+end
+
+local function with_context(opts, callback)
+  local discovery = git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
+    if not found.ok then
+      callback(found)
+      return
+    end
+    local repository = found.value
+    local current = session.current({ repository = repository, storage_root = opts.storage_root })
+    if not current.ok then
+      callback(contracts.err("no_session", "no active review session; run :Review start", {
+        cause = current.error,
+      }))
+      return
+    end
+    local root = store.resolve_root({ repository = repository, storage_root = opts.storage_root })
+    if not root.ok then
+      callback(root)
+      return
+    end
+    callback(contracts.ok({
+      repository = repository,
+      session = current.value.session,
+      root = root.value,
+    }))
+  end)
+  return discovery
+end
+
+local function request(session_doc, root, opts, extra)
+  local value = {
+    session = session_doc.id,
+    storage_root = root,
+    actor = opts.actor or { name = "reviewer", kind = "human" },
+    request_id = opts.request_id or ids.new("o"),
+  }
+  for key, entry in pairs(extra or {}) do
+    value[key] = entry
+  end
+  return value
+end
+
+local function build_anchor(context, opts)
+  local buffer = vim.api.nvim_get_current_buf()
+  local path = vim.api.nvim_buf_get_name(buffer)
+  if path == "" then
+    return contracts.err("invalid_request", "current buffer has no file path")
+  end
+  local relative = overlay_path(context.repository.root, path)
+  local range = opts.range
+  if range == nil then
+    local line = vim.api.nvim_win_get_cursor(0)[1]
+    range = { start_line = line, end_line = line }
+  end
+  local scope = opts.file and "file" or (range.start_line == range.end_line and "line" or "range")
+  local revision_id = context.session.current_revision_id
+  local modified = vim.bo[buffer].modified
+  local content_source = context.session.comparison.content_source
+
+  if scope == "file" then
+    return contracts.ok({
+      scope = "file",
+      side = "content",
+      original = {
+        revision_id = revision_id,
+        path = relative,
+        source = modified and "buffer" or "worktree",
+        snapshot_id = nil,
+        availability = modified and "buffer_only" or "saved",
+      },
+      current = {
+        revision_id = revision_id,
+        path = relative,
+        state = "exact",
+        availability = modified and "buffer_only" or "saved",
+      },
+    })
+  end
+
+  if modified or content_source ~= "worktree" then
+    overlay.attach(buffer, {
+      root = context.repository.root,
+      relative_path = relative,
+      session_id = context.session.id,
+      content_source = content_source,
+    })
+    local captured = overlay.capture(buffer, range, { revision_id = revision_id })
+    if not captured.ok then
+      return captured
+    end
+    return contracts.ok(captured.value.anchor)
+  end
+
+  local saved = snapshot.read_file(path, { source = "worktree", path = relative })
+  if not saved.ok then
+    return saved
+  end
+  local lines = snapshot.lines(saved.value.bytes)
+  local selected = {}
+  for line = range.start_line, range.end_line do
+    selected[#selected + 1] = lines[line]
+  end
+  return contracts.ok({
+    scope = scope,
+    side = "content",
+    original = {
+      revision_id = revision_id,
+      path = relative,
+      source = "worktree",
+      snapshot_id = saved.value.id,
+      start_line = range.start_line,
+      end_line = range.end_line,
+      selected_lines = selected,
+      context_before = {},
+      context_after = {},
+      availability = "saved",
+    },
+    current = {
+      revision_id = revision_id,
+      path = relative,
+      snapshot_id = saved.value.id,
+      state = "exact",
+      start_line = range.start_line,
+      end_line = range.end_line,
+      availability = "saved",
+    },
+  })
+end
+
+function overlay_path(root, path)
+  local prefix = root .. "/"
+  if path:sub(1, #prefix) == prefix then
+    return path:sub(#prefix + 1)
+  end
+  return path
+end
+
+function M.start(opts, callback)
+  opts = opts or {}
+  local discovery = git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
+    if not found.ok then
+      callback(found)
+      return
+    end
+    local repository = found.value
+    local started = session.start({
+      repository = repository,
+      new = opts.new,
+      name = opts.name,
+      source = opts.source,
+      head = opts.head,
+      content_source = opts.content_source,
+      base = opts.base,
+      session_id = opts.session_id,
+      resume = opts.resume,
+      rebind = opts.rebind,
+    }, function(result)
+      if not result.ok then
+        callback(result)
+        return
+      end
+      local activated = lifecycle.activate({ repository = repository })
+      if not activated.ok then
+        callback(activated)
+        return
+      end
+      local entries = api.entries({ session = result.value.id, storage_root = store.resolve_root({ repository = repository }).value })
+      local panel = explorer.open_panel({
+        session = result.value.id,
+        storage_root = store.resolve_root({ repository = repository }).value,
+        session_id = result.value.id,
+        session_name = result.value.name,
+        context = repository.context.branch or "detached",
+        entries = entries.ok and entries.value.entries or {},
+        handlers = {},
+      })
+      callback(contracts.ok({ session = result.value, panel = panel.value }))
+    end)
+  end)
+  return discovery
+end
+
+function M.comment(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local built = build_anchor(context.value, opts)
+    if not built.ok then
+      callback(built)
+      return
+    end
+    local body = opts.body
+    local function submit(text, done)
+      api.add_thread(request(context.value.session, context.value.root, opts, {
+        anchor = built.value,
+        body = text,
+        type = opts.type or "issue",
+      }), done)
+    end
+    if body ~= nil then
+      submit(body, function(result)
+        callback(result)
+      end)
+      return
+    end
+    composer.open({
+      title = "Comment",
+      context = opts.context or {},
+      body = "",
+      on_submit = submit,
+    })
+    callback(contracts.ok({ pending = true }))
+  end)
+end
+
+function M.open_thread(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local entries = api.entries({
+      session = context.value.session.id,
+      storage_root = context.value.root,
+      include_deleted = opts.include_deleted == true,
+    })
+    if not entries.ok then
+      callback(entries)
+      return
+    end
+    local candidates = {}
+    local path = vim.api.nvim_buf_get_name(0)
+    local relative = path ~= "" and overlay_path(context.value.repository.root, path) or nil
+    local line = vim.api.nvim_win_get_cursor(0)[1]
+    for _, entry in ipairs(entries.value.entries) do
+      if opts.id ~= nil then
+        if entry.id == opts.id then
+          candidates[#candidates + 1] = entry
+        end
+      elseif entry.path == relative
+        and entry.start_line ~= nil
+        and line >= entry.start_line
+        and line <= (entry.end_line or entry.start_line)
+      then
+        candidates[#candidates + 1] = entry
+      end
+    end
+    if #candidates == 0 then
+      callback(contracts.err("not_found", "no conversation at the cursor", { path = relative, line = line }))
+      return
+    end
+    thread_view.select(candidates, function(entry)
+      if entry == nil then
+        callback(contracts.ok({ cancelled = true }))
+        return
+      end
+      local handlers = {
+        reply = function(current, body, done)
+          return api.reply(request(context.value.session, context.value.root, opts, {
+            thread_id = entry.id,
+            body = body,
+          }), done)
+        end,
+        resolve = function(current, done)
+          return api.resolve(request(context.value.session, context.value.root, opts, {
+            thread_id = entry.id,
+          }), done)
+        end,
+        reopen = function(current, done)
+          return api.reopen(request(context.value.session, context.value.root, opts, {
+            thread_id = entry.id,
+          }), done)
+        end,
+      }
+      local opened = thread_view.open(entry, { handlers = handlers })
+      callback(opened)
+    end)
+  end)
+end
+
+function M.reply(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    if opts.body == nil then
+      callback(contracts.err("invalid_request", "reply requires --body for headless integration"))
+      return
+    end
+    api.reply(request(context.value.session, context.value.root, opts, {
+      thread_id = opts.id or opts.thread_id,
+      body = opts.body,
+    }), callback)
+  end)
+end
+
+local function resolution(opts, callback, action)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    api[action](request(context.value.session, context.value.root, opts, {
+      thread_id = opts.id or opts.thread_id,
+      resolution = action == "resolve" and "resolved" or "open",
+    }), callback)
+  end)
+end
+
+function M.resolve(opts, callback)
+  return resolution(opts, callback, "resolve")
+end
+
+function M.reopen(opts, callback)
+  return resolution(opts, callback, "reopen")
+end
+
+function M.delete(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    api.delete(request(context.value.session, context.value.root, opts, {
+      id = opts.id,
+    }), callback)
+  end)
+end
+
+function M.undo(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    api.undo(request(context.value.session, context.value.root, opts), callback)
+  end)
+end
+
+function M.refresh(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    overlay.refresh({
+      repository = context.value.repository,
+      session_id = context.value.session.id,
+    }, callback)
+  end)
+end
+
+function M.open_explorer(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local result = explorer.open_explorer({
+      session = context.value.session.id,
+      storage_root = context.value.root,
+      changed_files = opts.changed_files or {},
+    })
+    callback(result)
+  end)
+end
+
+function M.open_diff(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local document = context.value.session
+    local comparison = document.comparison
+    git.compare({
+      repository = context.value.repository,
+      content_source = comparison.content_source,
+      head = document.source.kind == "commit" and document.source.oid or nil,
+      base = comparison.base_ref,
+      policy = comparison.policy,
+    }, function(result)
+      if not result.ok then
+        callback(result)
+        return
+      end
+      callback(diff_ui.open(result.value, {
+        session_id = document.id,
+        revision_id = document.current_revision_id,
+        on_comment = opts.on_comment,
+      }))
+    end)
+  end)
+end
+
+function M.reanchor(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local built = build_anchor(context.value, opts)
+    if not built.ok then
+      callback(built)
+      return
+    end
+    api.reanchor(request(context.value.session, context.value.root, opts, {
+      thread_id = opts.id,
+      selection = built.value.original,
+    }), callback)
+  end)
+end
+
+local function async_handler(function_name)
+  return {
+    run = function(parsed)
+      local opts = {
+        new = parsed.flags.new,
+        name = parsed.flags.name,
+        source = parsed.flags.commit and "commit" or "local",
+        head = parsed.flags.commit,
+        content_source = parsed.flags.source,
+        base = parsed.flags.base,
+        session_id = parsed.flags.session,
+        resume = parsed.flags.resume,
+        rebind = parsed.flags.rebind,
+        id = parsed.flags.id,
+        type = parsed.flags.type,
+        body = parsed.flags.body,
+        file = parsed.flags.file,
+        range = parsed.range,
+        cwd = vim.fn.getcwd(),
+      }
+      M[function_name](opts, notify_result)
+      return contracts.ok({ pending = true })
+    end,
+  }
+end
+
+function M.register_commands()
+  commands.register("start", async_handler("start"))
+  commands.register("comment", async_handler("comment"))
+  commands.register("thread", async_handler("open_thread"))
+  commands.register("reply", async_handler("reply"))
+  commands.register("resolve", async_handler("resolve"))
+  commands.register("reopen", async_handler("reopen"))
+  commands.register("delete", async_handler("delete"))
+  commands.register("undo", async_handler("undo"))
+  commands.register("refresh", async_handler("refresh"))
+  commands.register("explorer", async_handler("open_explorer"))
+  commands.register("files", async_handler("open_explorer"))
+  commands.register("diff", async_handler("open_diff"))
+  commands.register("reanchor", async_handler("reanchor"))
+end
+
+return M
