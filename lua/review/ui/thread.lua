@@ -92,6 +92,22 @@ function M.render_lines(entry)
     lines[#lines + 1] = ""
   end
 
+  if #(entry.reports or {}) > 0 then
+    lines[#lines + 1] = "## Agent reports"
+    for _, report in ipairs(entry.reports) do
+      local historical = report.historical or report.applicable_to_current == false
+      lines[#lines + 1] = ("[%s]%s inspected %s"):format(
+        report.state,
+        historical and " (historical)" or "",
+        report.inspected_revision_id or "?"
+      )
+      for _, line in ipairs(vim.split(report.body or "", "\n", { plain = true })) do
+        lines[#lines + 1] = "  " .. line
+      end
+      lines[#lines + 1] = ""
+    end
+  end
+
   lines[#lines + 1] = "## Actions (buffer-local)"
   for _, action in ipairs(entry.actions or {}) do
     if action.enabled then

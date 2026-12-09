@@ -1142,6 +1142,31 @@ Unknown flags, stale generations/hashes, invalid payloads, and missing sessions
 fail without partial writes. The CLI cannot publish, apply code, resolve, delete
 sessions, open UI, or invoke provider transport.
 
+### 12.9 M3 human–agent walkthrough
+
+Established by EFW-023, with executable fixture
+`tests/fixtures/agent_round.sh`.
+
+The gate scenario:
+
+1. Reviewer comments on unchanged code and marks the file reviewed.
+2. An agent-style subprocess edits the saved file externally, replies through
+   `review-notes`, and reports `addressed` against the inspected revision.
+3. The editor reopens/refreshes: original evidence remains immutable, the agent
+   reply/report are visible in the thread split, the mark is invalidated with
+   `content_changed`, and resolution stays `open`.
+4. The reviewer explicitly resolves.
+5. A second round on another thread repeats the loop while the first resolution
+   remains intact.
+6. Buffer-only feedback exports as `buffer_only`; the CLI rejects an `addressed`
+   report with `unsaved_overlay`.
+7. Concurrent CLI and editor replies both survive store locking. M2 PR import
+   tests additionally retain local drafts/remote observations.
+
+This is the M3 gate. Automated fake-agent evidence is executable; no real model
+or paid service is involved. Manual native-UI visual verification remains a
+recorded release activity.
+
 ## 13. Headless harness
 
 Run from any current directory:
