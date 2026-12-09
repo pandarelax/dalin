@@ -733,6 +733,34 @@ the split immediately. `thread_view.select(entries, cb)` returns a single entry
 directly, opens a chooser for overlaps, and returns nil on cancel; it never
 selects one overlap silently.
 
+### 11.4 Builtin diff and snapshot viewer
+
+Established by EFW-010 in `lua/review/ui/diff.lua`.
+
+`diff_ui.render(comparison)` turns comparison data into display lines plus a
+parallel row map. File headers and hunk headers have no source coordinates;
+context/addition/deletion rows carry old/new path, line, version, and stable
+hunk IDs. `diff_ui.convert(row_map, start_row, end_row, side)` produces a
+one-based source descriptor only when the selection is contiguous on one side,
+within one file/version/hunk. Headers, cross-side, cross-file, cross-version,
+and cross-hunk selections return `invalid_range`.
+
+`diff_ui.open(comparison, opts)` creates a read-only scratch diff viewer with
+`]h`/`[h` hunk navigation, `c` comment at cursor, visual `c` selection
+conversion, and `q` close. `diff_ui.refresh` rebuilds the row map and preserves
+the cursor by hunk ID. Comment hooks receive the converted source selection,
+never a display row.
+
+`diff_ui.open_snapshot({path, bytes, version})` creates a uniquely named
+immutable `nofile` buffer for deleted files or full-file off-diff review. It
+does not attach LSP automatically, never writes source content, and preserves
+full-file readability. Metadata-only binary/submodule/mode-only entries render
+explanatory states. `diff_ui.jump_local` opens an ordinary file buffer at the
+converted line without changing bytes.
+
+Viewer and snapshot buffers/windows register with the lifecycle so explicit
+teardown closes owned resources.
+
 ## 12. Headless harness
 
 Run from any current directory:
