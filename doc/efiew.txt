@@ -37,7 +37,7 @@ Core properties:
     storage = { root = nil },          -- nil: <git-common-dir>/review
     ui = {
       signs = true,
-      preview = "off",                 -- off | virtual_text | virtual_lines
+      preview = "virtual_lines",                 -- off | virtual_text | virtual_lines
       picker = "native",               -- native | snacks
     },
     actor = { name = "reviewer", kind = "human" },
@@ -191,7 +191,7 @@ resources are protected with reasons; execution rechecks state before removal.
 ==============================================================================
 10. PREVIEWS, TOGGLES, AND OPTIONAL SNACKS                      *efiew-ui*
 
-Preview modes: off (default), virtual_text, virtual_lines. Cards render from
+Preview modes: virtual_lines (default), virtual_text, off. Cards render from
 normalized entries only and show original/current uncertainty, disposition,
 comments, reports, and resolution. Full bodies appear for expanded IDs; configured
 render_lines bounds the total. Signs and resolved visibility toggle independently.

@@ -142,6 +142,20 @@ local function card_lines(entry, expanded)
   return lines
 end
 
+local function summary_line(entry)
+  for _, comment in ipairs(entry.comments or {}) do
+    if not comment.deleted and (comment.body or "") ~= "" then
+      local name = comment.author and comment.author.name or "comment"
+      return ("%s: %s"):format(name, first_line(comment.body))
+    end
+  end
+  return first_line(("%s %s%s"):format(
+    entry.type or "issue",
+    entry.path or "?",
+    entry.start_line and (":" .. entry.start_line) or ""
+  ))
+end
+
 local function clear(bufnr)
   if vim.api.nvim_buf_is_valid(bufnr) then
     vim.api.nvim_buf_clear_namespace(bufnr, ns(), 0, -1)
@@ -194,7 +208,7 @@ function M.render(bufnr, entries, opts)
       local row = entry.current.start_line - 1
       if state.mode == "virtual_text" then
         ids[#ids + 1] = vim.api.nvim_buf_set_extmark(bufnr, ns(), row, 0, {
-          virt_text = { { " efiew: " .. first_line(lines[1]), "Comment" } },
+          virt_text = { { " efiew: " .. summary_line(entry), "Comment" } },
           virt_text_pos = "eol",
           hl_group = "Visual",
           priority = 20,

@@ -13,7 +13,7 @@ local defaults = {
   },
   ui = {
     signs = true,
-    preview = "off",
+    preview = "virtual_lines",
     picker = "native",
   },
   actor = {

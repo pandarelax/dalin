@@ -31,7 +31,7 @@ require("review").setup({
   storage = { root = nil }, -- nil: <git-common-dir>/review
   ui = {
     signs = true,
-    preview = "off",        -- off | virtual_text | virtual_lines
+    preview = "virtual_lines",        -- off | virtual_text | virtual_lines
     picker = "native",      -- native | snacks
   },
   actor = { name = "reviewer", kind = "human" },

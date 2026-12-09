@@ -18,6 +18,8 @@ local thread_view = require("review.ui.thread")
 
 local M = {}
 
+local render_presentation
+
 local function notify_result(result)
   if not result.ok then
     vim.notify("efiew: " .. result.error.message, vim.log.levels.ERROR)
@@ -209,10 +211,19 @@ function M.start(opts, callback)
         callback(activated)
         return
       end
-      local entries = api.entries({ session = result.value.id, storage_root = store.resolve_root({ repository = repository }).value })
+      local root = store.resolve_root({ repository = repository }).value
+      local ok_render, render_error = pcall(render_presentation, {
+        session = result.value,
+        repository = repository,
+        root = root,
+      }, vim.api.nvim_get_current_buf())
+      if not ok_render then
+        vim.notify("efiew: preview failed: " .. tostring(render_error), vim.log.levels.WARN)
+      end
+      local entries = api.entries({ session = result.value.id, storage_root = root })
       local panel = explorer.open_panel({
         session = result.value.id,
-        storage_root = store.resolve_root({ repository = repository }).value,
+        storage_root = root,
         session_id = result.value.id,
         session_name = result.value.name,
         context = repository.context.branch or "detached",
@@ -238,12 +249,18 @@ function M.comment(opts, callback)
       return
     end
     local body = opts.body
+    local source_buf = vim.api.nvim_get_current_buf()
     local function submit(text, done)
       api.add_thread(request(context.value.session, context.value.root, opts, {
         anchor = built.value,
         body = text,
         type = opts.type or "issue",
-      }), done)
+      }), function(result)
+        if result.ok then
+          render_presentation(context.value, source_buf)
+        end
+        done(result)
+      end)
     end
     if body ~= nil then
       submit(body, function(result)
@@ -681,6 +698,50 @@ function M.gc_maintenance(opts, callback)
   end)
 end
 
+render_presentation = function(context, bufnr)
+  local entries = api.entries({
+    session = context.session.id,
+    storage_root = context.root,
+    include_deleted = false,
+  })
+  if not entries.ok then
+    return entries
+  end
+  bufnr = bufnr or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return contracts.ok({ rendered = nil })
+  end
+  local path = vim.api.nvim_buf_get_name(bufnr)
+  local relative = path ~= "" and overlay_path(context.repository.root, path) or nil
+  local visible = {}
+  for _, entry in ipairs(entries.value.entries) do
+    if relative == nil or entry.path == relative then
+      visible[#visible + 1] = entry
+    end
+  end
+  require("review.render.extmarks").refresh(bufnr, visible)
+  local config = require("review").config()
+  local rendered = require("review.render.preview").render(bufnr, visible, {
+    max_lines = config.limits.render_lines,
+    expanded_ids = {},
+  })
+  if not rendered.ok then
+    return rendered
+  end
+  return contracts.ok({ render = rendered.value, entries = #visible })
+end
+
+function M.refresh_presentation(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    callback(render_presentation(context.value))
+  end)
+end
+
 function M.toggle_presentation(opts, callback)
   opts = opts or {}
   local preview = require("review.render.preview")
@@ -699,31 +760,10 @@ function M.toggle_presentation(opts, callback)
       callback(context)
       return
     end
-    local entries = api.entries({
-      session = context.value.session.id,
-      storage_root = context.value.root,
-      include_deleted = false,
-    })
-    if not entries.ok then
-      callback(entries)
-      return
-    end
-    local bufnr = vim.api.nvim_get_current_buf()
-    local path = vim.api.nvim_buf_get_name(bufnr)
-    local relative = path ~= "" and overlay_path(context.value.repository.root, path) or nil
-    local visible = {}
-    for _, entry in ipairs(entries.value.entries) do
-      if relative == nil or entry.path == relative then
-        visible[#visible + 1] = entry
-      end
-    end
-    require("review.render.extmarks").refresh(bufnr, visible)
-    local rendered = preview.render(bufnr, visible, {
-      max_lines = require("review").config().limits.render_lines,
-    })
+    local rendered = render_presentation(context.value)
     callback(contracts.ok({
       presentation = changed.value,
-      render = rendered.ok and rendered.value or nil,
+      render = rendered.ok and rendered.value.render or nil,
       error = rendered.ok and nil or rendered.error,
     }))
   end)
@@ -736,10 +776,16 @@ function M.enable_session(opts, callback)
       callback(context)
       return
     end
-    callback(lifecycle.activate({
+    local activated = lifecycle.activate({
       session_id = context.value.session.id,
       storage_root = context.value.root,
-    }))
+    })
+    if not activated.ok then
+      callback(activated)
+      return
+    end
+    render_presentation(context.value)
+    callback(activated)
   end)
 end
 

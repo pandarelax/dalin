@@ -109,7 +109,7 @@ return {
 
       local defaults = config.resolve()
       ctx.truthy(defaults.ok, "default config")
-      ctx.eq(defaults.value.ui.preview, "off")
+      ctx.eq(defaults.value.ui.preview, "virtual_lines")
       ctx.eq(defaults.value.actor.kind, "human")
 
       local bad_preview = config.resolve({ ui = { preview = "detached" } })

@@ -66,6 +66,7 @@ return {
           lifecycle.disable()
         end)
         review.setup()
+        ctx.eq(preview.mode(), "virtual_lines", "review setup defaults to virtual_lines")
         local bufnr = vim.api.nvim_create_buf(false, true)
         defer(function()
           if vim.api.nvim_buf_is_valid(bufnr) then
@@ -104,7 +105,7 @@ return {
         local rendered = table.concat(vim.tbl_map(function(item)
           return item[4].virt_text[1][1]
         end, virtual), "\n")
-        ctx.match(rendered, "issue a%.txt:2 %[open%]")
+        ctx.match(rendered, "reviewer: first comment body")
         preview.configure({ show_resolved = false })
         local hidden = preview.render(bufnr, {
           entry({ id = "t_3", resolution = "resolved", start_line = 4 }),

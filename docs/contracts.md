@@ -1607,7 +1607,8 @@ local checkout.
 Established by EFW-038 in `render/preview.lua`, `render/extmarks.lua`, and
 `:Review toggle`.
 
-`preview.configure` supports `off`, `virtual_text`, and `virtual_lines`;
+`preview.configure` supports `off`, `virtual_text`, and `virtual_lines` (default
+`virtual_lines` when a review session is active);
 `:Review toggle preview` cycles them and `--value` can set an explicit mode.
 `preview.render(buffer, entries, {expanded_ids?, max_lines?})` consumes only
 normalized API entries. It skips deleted, ambiguous/missing/unmapped,
@@ -1622,9 +1623,10 @@ claiming completeness.
 while retaining optional highlights. `resolved` toggles whether resolved cards
 are rendered. Previews use a separate namespace and never change source bytes,
 undo state, cursor position, window options, or a user's custom statuscolumn.
-`lifecycle.disable()` clears both preview and sign namespaces. Off remains the
-default and the full native workflow works with all previews disabled; manual
-narrow/wrapped-window visual checks remain a release-checklist activity.
+`lifecycle.disable()` clears both preview and sign namespaces. `virtual_text`
+shows the first visible comment body inline; `virtual_lines` shows the full card.
+Off remains a fully working explicit choice, and manual narrow/wrapped-window
+visual checks remain a release-checklist activity.
 
 ### 12.25 Optional Snacks picker adapter
 
