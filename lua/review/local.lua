@@ -162,6 +162,24 @@ function overlay_path(root, path)
   return path
 end
 
+local function editable_root(context, bufnr)
+  local name = vim.api.nvim_buf_get_name(bufnr)
+  local absolute = vim.fn.fnamemodify(name, ":p")
+  for _, resource in ipairs(context.session.owned_resources or {}) do
+    if resource.kind == "worktree" and resource.path then
+      local prefix = vim.fn.fnamemodify(resource.path, ":p")
+      if prefix:sub(-1) ~= "/" then
+        prefix = prefix .. "/"
+      end
+      if absolute:sub(1, #prefix) == prefix then
+        return resource.path
+      end
+    end
+  end
+  return context.session.source.root or context.repository.root
+end
+
+
 function M.start(opts, callback)
   opts = opts or {}
   local discovery = git.discover({ cwd = opts.cwd or vim.fn.getcwd() }, function(found)
@@ -237,7 +255,9 @@ function M.comment(opts, callback)
       title = "Comment",
       context = opts.context or {},
       body = "",
-      on_submit = submit,
+      on_submit = function(body, done)
+      submit(vim.split(body, "\n", { plain = true }), done)
+    end,
     })
     callback(contracts.ok({ pending = true }))
   end)
@@ -300,6 +320,15 @@ function M.open_thread(opts, callback)
         reopen = function(current, done)
           return api.reopen(request(context.value.session, context.value.root, opts, {
             thread_id = entry.id,
+          }), done)
+        end,
+        apply = function(current, comment, done)
+          local buffer = vim.api.nvim_get_current_buf()
+          return api.apply_suggestion(request(context.value.session, context.value.root, opts, {
+            thread_id = entry.id,
+            comment_id = comment.id,
+            bufnr = buffer,
+            root = editable_root(context.value, buffer),
           }), done)
         end,
       }
@@ -474,6 +503,96 @@ function M.toggle_reviewed(opts, callback)
   end)
 end
 
+function M.suggest(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local buffer = vim.api.nvim_get_current_buf()
+    local path = vim.api.nvim_buf_get_name(buffer)
+    if path == "" then
+      callback(contracts.err("invalid_request", "suggest requires a file buffer"))
+      return
+    end
+    local relative = overlay_path(context.value.repository.root, path)
+    local range = opts.range
+    if range == nil then
+      local line = vim.api.nvim_win_get_cursor(0)[1]
+      range = { start_line = line, end_line = line }
+    end
+    local replacement = opts.replacement_lines
+    if replacement == nil and opts.body ~= nil then
+      replacement = vim.split(opts.body, "\n", { plain = true })
+    end
+    local function submit(lines, done)
+      local payload = require("review.suggestion").capture({
+        root = editable_root(context.value, buffer),
+        path = relative,
+        start_line = range.start_line,
+        end_line = range.end_line,
+        replacement_lines = lines,
+        buffer = vim.bo[buffer].modified and buffer or nil,
+      })
+      if not payload.ok then
+        done(payload)
+        return
+      end
+      local built = build_anchor(context.value, {
+        range = range,
+        file = false,
+      })
+      if not built.ok then
+        done(built)
+        return
+      end
+      api.add_thread(request(context.value.session, context.value.root, opts, {
+        anchor = built.value,
+        body = opts.comment_body or "Suggested replacement.",
+        suggestion = {
+          original_snapshot_id = payload.value.original_snapshot_id,
+          start_line = payload.value.start_line,
+          end_line = payload.value.end_line,
+          original_lines = payload.value.original_lines,
+          original_hash = payload.value.original_hash,
+          replacement_lines = payload.value.replacement_lines,
+        },
+      }), done)
+    end
+    if replacement ~= nil then
+      submit(replacement, callback)
+      return
+    end
+    composer.open({
+      title = "Suggestion replacement",
+      context = vim.api.nvim_buf_get_lines(buffer, range.start_line - 1, range.end_line, false),
+      body = "",
+      on_submit = function(body, done)
+      submit(vim.split(body, "\n", { plain = true }), done)
+    end,
+    })
+    callback(contracts.ok({ pending = true }))
+  end)
+end
+
+function M.apply_suggestion(opts, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local buffer = vim.api.nvim_get_current_buf()
+    api.apply_suggestion(request(context.value.session, context.value.root, opts, {
+      thread_id = opts.id,
+      comment_id = opts.comment_id,
+      bufnr = buffer,
+      root = editable_root(context.value, buffer),
+    }), callback)
+  end)
+end
+
 function M.export_feedback(opts, callback)
   opts = opts or {}
   if opts.bundle then
@@ -546,6 +665,8 @@ function M.register_commands()
   commands.register("reanchor", async_handler("reanchor"))
   commands.register("reviewed", async_handler("toggle_reviewed"))
   commands.register("export", async_handler("export_feedback"))
+  commands.register("suggest", async_handler("suggest"))
+  commands.register("apply", async_handler("apply_suggestion"))
 end
 
 return M

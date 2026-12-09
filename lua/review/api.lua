@@ -20,6 +20,7 @@ local DISABLED = {
   already_open = "already_open",
   thread_deleted = "thread_deleted",
   anchor_not_confident = "anchor_not_confident",
+  immutable_source = "immutable_source",
   suggestion_application_not_implemented = "suggestion_application_not_implemented",
   agent_reports_not_implemented = "agent_reports_not_implemented",
 }
@@ -90,11 +91,26 @@ local function entry_for(document, thread)
   local deleted = thread.deleted_at ~= nil
   local confident = current.state == "exact" or current.state == "mapped"
   local has_draft = false
+  local has_suggestion = false
   for _, comment in ipairs(comments) do
     if comment.visibility == "local" then
       has_draft = true
-      break
     end
+    if comment.suggestion ~= nil then
+      has_suggestion = true
+    end
+  end
+
+  local apply_enabled = false
+  local apply_reason = nil
+  if not confident then
+    apply_reason = DISABLED.anchor_not_confident
+  elseif not has_suggestion then
+    apply_reason = "no_suggestion"
+  elseif current.availability ~= "saved" and current.availability ~= "buffer_only" then
+    apply_reason = DISABLED.immutable_source
+  else
+    apply_enabled = true
   end
 
   local range = ""
@@ -119,12 +135,7 @@ local function entry_for(document, thread)
     ),
     action("reanchor", not deleted, DISABLED.thread_deleted),
     action("delete", not deleted, DISABLED.thread_deleted),
-    action(
-      "apply",
-      false,
-      confident and DISABLED.suggestion_application_not_implemented
-        or DISABLED.anchor_not_confident
-    ),
+    action("apply", not deleted and apply_enabled, apply_reason or DISABLED.thread_deleted),
     action("report", false, "agent_cli_only"),
   }
 

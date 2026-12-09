@@ -279,6 +279,35 @@ local function run_named(bufnr, action_id, handler_id)
   invoke(bufnr, handler, info.entry)
 end
 
+local function run_apply(bufnr)
+  local info = state[bufnr]
+  local action = M.action(info.entry, "apply")
+  if not action or not action.enabled then
+    vim.notify(
+      "efiew: apply disabled: " .. (action and action.disabled_reason or "unavailable"),
+      vim.log.levels.WARN
+    )
+    return
+  end
+  local suggestion_comment = nil
+  for _, comment in ipairs(info.entry.comments or {}) do
+    if comment.suggestion and not comment.deleted then
+      suggestion_comment = comment
+      break
+    end
+  end
+  if suggestion_comment == nil then
+    vim.notify("efiew: no suggestion payload", vim.log.levels.WARN)
+    return
+  end
+  local handler = info.handlers.apply
+  if handler == nil then
+    vim.notify("efiew: apply handler is not available", vim.log.levels.WARN)
+    return
+  end
+  invoke(bufnr, handler, info.entry, suggestion_comment)
+end
+
 function M.reply(bufnr)
   open_reply(bufnr)
 end
@@ -345,6 +374,9 @@ function M.open(entry, opts)
   map("X", function()
     run_named(bufnr, "reopen", "reopen")
   end, "efiew reopen")
+  map("a", function()
+    run_apply(bufnr)
+  end, "efiew apply suggestion")
   map("?", function()
     vim.notify("efiew thread: q close, r reply, e edit, x resolve, X reopen", vim.log.levels.INFO)
   end, "efiew help")

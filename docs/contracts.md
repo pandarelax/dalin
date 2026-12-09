@@ -1248,6 +1248,28 @@ session source remains PR while the editable checkout descriptor points at the
 owned path. No dependency installation, hooks, tests, environment symlinks, or
 LSP assumptions are performed.
 
+### 12.13 M4 suggestion and editable-PR integration
+
+Established by EFW-027.
+
+Native `:Review suggest` composes a replacement (or accepts `body` via API),
+captures the same structured payload, and creates a thread. Normalized entries
+enable the `apply` action when a suggestion exists and the anchor is confidently
+mapped to saved/buffer content; ambiguous/missing anchors, missing suggestions,
+and immutable sources expose disabled reasons.
+
+`:Review apply` and the conversation split `a` key call
+`api.apply_suggestion` against the correct local or owned-worktree buffer.
+Apply never resolves feedback or publishes remotely. Undo restores code but
+keeps the receipt and addressed report; stale payloads/external edits are
+rejected. Closing/disabling retains modified source buffers and owned
+worktrees; only owned active UI resources are removed.
+
+The M4 gate combines local unchanged-code suggestion apply and PR-owned-worktree
+apply, dirty-buffer/worktree retention, and new-head retention demonstrated by
+EFW-025/EFW-026/EFW-027 tests. No GitHub suggestion publication or automatic
+push is enabled.
+
 ## 13. Headless harness
 
 Run from any current directory:
