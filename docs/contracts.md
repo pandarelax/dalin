@@ -1223,6 +1223,31 @@ content but does not erase receipts. If receipt persistence fails after text
 mutation, the API returns `receipt_failed` with `applied=true` and hashes; a
 retry reconciles by detecting the replacement instead of applying again.
 
+### 12.12 Owned temporary PR worktrees
+
+Established by EFW-026 in `lua/review/worktree.lua`.
+
+`worktree.open_or_create(session, {worktree=true, repository|storage_root},
+callback)` is opt-in. It creates a detached `git worktree` at
+`<store>/worktrees/<session>/<revision>` using the verified PR head, disables
+hook execution (`core.hooksPath=/dev/null`), verifies the resulting HEAD, and
+records `{kind="worktree", path, head_oid, revision_id, session_id}` in
+`owned_resources`. The existing checkout/branch/index/files remain unchanged.
+
+Repeated requests for the same revision resume the verified path. A new PR head
+creates a new path; old dirty worktrees are never moved or deleted.
+
+`worktree.inspect` reports existence, git dirtiness, modified buffers under the
+path, and cleanup eligibility. `worktree.cleanup_eligible` is false for foreign
+paths, missing/dirty worktrees, and modified buffers. `worktree.remove` is
+explicit, owned-only, and rejects dirty worktrees; force removal is unsupported.
+`disable`/`close` never delete worktrees.
+
+`api.apply_suggestion` may target an owned worktree through `request.root`; the
+session source remains PR while the editable checkout descriptor points at the
+owned path. No dependency installation, hooks, tests, environment symlinks, or
+LSP assumptions are performed.
+
 ## 13. Headless harness
 
 Run from any current directory:

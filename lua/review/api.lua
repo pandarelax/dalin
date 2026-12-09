@@ -407,11 +407,14 @@ function M.apply_suggestion(request, callback)
     return nil
   end
   if document.source.kind ~= "local" or document.comparison.content_source ~= "worktree" then
-    callback(contracts.err("immutable_source", "suggestion apply requires an editable local worktree", {
-      source = document.source.kind,
-      content_source = document.comparison.content_source,
-    }))
-    return nil
+    local worktree = require("review.worktree")
+    if not (request.root and worktree.is_owned(document, request.root)) then
+      callback(contracts.err("immutable_source", "suggestion apply requires an editable local worktree", {
+        source = document.source.kind,
+        content_source = document.comparison.content_source,
+      }))
+      return nil
+    end
   end
   local thread = thread_ops.find_thread(document, request.thread_id)
   if not thread then
@@ -426,7 +429,11 @@ function M.apply_suggestion(request, callback)
   local path = (thread.anchor.current and thread.anchor.current.path)
     or thread.anchor.original.path
   local root_path = request.root or document.source.root
-  if document.source.root and request.root and vim.fn.fnamemodify(document.source.root, ":p") ~= vim.fn.fnamemodify(request.root, ":p") then
+  if document.source.kind == "local"
+    and document.source.root
+    and request.root
+    and vim.fn.fnamemodify(document.source.root, ":p") ~= vim.fn.fnamemodify(request.root, ":p")
+  then
     callback(contracts.err("checkout_mismatch", "suggestion apply target is a different checkout"))
     return nil
   end
