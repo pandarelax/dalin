@@ -82,6 +82,9 @@ Stable codes established here:
 | `receipt_failed` | Code mutation succeeded but its receipt was not persisted. |
 | `already_applied` | Suggestion content is already present (idempotent retry). |
 | `plan_stale` | PR head/base changed after a publication plan was prepared. |
+| `attempt_not_found` | Publication attempt/journal entry does not exist. |
+| `operation_not_found` | Publication operation does not exist. |
+| `reconciliation_required` | Uncertain in-flight operation needs explicit reconciliation. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -1304,6 +1307,35 @@ blocked items, and summary items.
 `publish.validate_plan(plan, context)` rejects changed PR head/base with
 `plan_stale`. Planning performs no provider mutations and does not depend on a
 clean local checkout. Dry-run is therefore read-only.
+
+### 12.15 Publication journal and uncertain recovery
+
+Established by EFW-029 in `publish.lua`.
+
+Durable lifecycle:
+
+- `begin_attempt(plan, opts, callback)` writes a `p_` attempt with planned
+  operations carrying stable IDs, payload hashes, visibility, dependencies,
+  target revision, PR head/base, and exact payloads.
+- `claim_operation` performs one short transaction before any transport call:
+  planned/failed → `in_flight` and `send=true`; acknowledged → `send=false`;
+  in_flight → no send; uncertain → `send=false, reconciliation_required=true`.
+- `acknowledge` records returned remote IDs/body hash and transitions
+  in_flight/uncertain → acknowledged. It never holds a lock across transport.
+- `mark_failed` records an operation error without erasing successful siblings.
+- `recover_in_flight` converts interrupted in-flight operations to `uncertain`
+  after restart/disable; retries remain blocked until reconciliation.
+- `reconcile` requires explicit stable remote identity and unambiguous evidence.
+  Ambiguous matches leave the operation uncertain; only acknowledged/reconciled
+  operations may affect local visibility/bindings in later write tickets.
+- `retry`/claim of an acknowledged operation is a no-op; a new comment set
+  creates a new `p_` attempt/batch rather than recreating originals.
+- Attempt/operation state is recomputed after transitions; partial successes
+  remain acknowledged.
+
+Tests inject ack-write failure and concurrent local comments between claim and
+ack; the local comment survives and the journal remains uncertain until
+reconciliation.
 
 ## 13. Headless harness
 

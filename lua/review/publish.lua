@@ -4,6 +4,7 @@
 local contracts = require("review.contracts")
 local export_json = require("review.export.json")
 local ids = require("review.id")
+local schema = require("review.schema")
 local store = require("review.store")
 local suggestion = require("review.suggestion")
 
@@ -393,5 +394,378 @@ function M.plan(opts, callback)
   callback(contracts.err("invalid_request", "publication planning requires provider context or transport/locator"))
   return nil
 end
+
+local function find_attempt(document, attempt_id)
+  for _, attempt in ipairs(document.publication_attempts or {}) do
+    if attempt.id == attempt_id then
+      return attempt
+    end
+  end
+  return nil
+end
+
+local function find_operation(attempt, operation_id)
+  for _, operation in ipairs(attempt.operations or {}) do
+    if operation.id == operation_id then
+      return operation
+    end
+  end
+  return nil
+end
+
+local function attempt_state(attempt)
+  local acknowledged = 0
+  local uncertain = 0
+  local failed = 0
+  for _, operation in ipairs(attempt.operations or {}) do
+    if operation.state == "acknowledged" then
+      acknowledged = acknowledged + 1
+    elseif operation.state == "uncertain" then
+      uncertain = uncertain + 1
+    elseif operation.state == "failed" then
+      failed = failed + 1
+    end
+  end
+  if acknowledged == #attempt.operations then
+    return "acknowledged"
+  end
+  if uncertain > 0 then
+    return "uncertain"
+  end
+  if acknowledged + failed == #attempt.operations and failed > 0 then
+    return "failed"
+  end
+  if acknowledged > 0 or failed > 0 then
+    return "in_flight"
+  end
+  return "planned"
+end
+
+function M.begin_attempt(plan, opts, callback)
+  opts = opts or {}
+  if type(plan) ~= "table" or type(plan.operations) ~= "table" then
+    callback(contracts.err("invalid_request", "begin_attempt requires a plan"))
+    return nil
+  end
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  local session_id = opts.session_id or opts.session
+  local transaction = store.transaction({
+    storage_root = root.value,
+    session_id = session_id,
+    request_id = opts.request_id or ids.new("o"),
+    expected_generation = opts.expected_generation,
+    mutate = function(document)
+      local attempt = {
+        id = ids.new("p"),
+        state = "planned",
+        plan_id = plan.id,
+        target_revision_id = document.current_revision_id,
+        head_oid = plan.revision and plan.revision.head_oid,
+        base_oid = plan.revision and plan.revision.base_oid,
+        event = plan.event,
+        payload_hash = plan.payload_hash,
+        created_at = schema.now(),
+        updated_at = schema.now(),
+        operations = {},
+      }
+      for _, operation in ipairs(plan.operations) do
+        attempt.operations[#attempt.operations + 1] = {
+          id = operation.id,
+          kind = operation.kind,
+          state = "planned",
+          payload_hash = operation.payload_hash,
+          visibility = operation.visibility,
+          dependencies = operation.dependencies or {},
+          payload = operation.payload,
+        }
+      end
+      document.publication_attempts = document.publication_attempts or {}
+      document.publication_attempts[#document.publication_attempts + 1] = attempt
+      return contracts.ok({ document = document, value = { attempt = attempt } })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({
+      attempt = vim.deepcopy(result.value.value.attempt),
+      generation = result.value.generation,
+    }))
+  end)
+  return transaction
+end
+
+function M.get_attempt(opts, callback)
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  local loaded = store.read_session({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+  })
+  if not loaded.ok then
+    callback(loaded)
+    return nil
+  end
+  local attempt = find_attempt(loaded.value, opts.attempt_id or opts.id)
+  if not attempt then
+    callback(contracts.err("attempt_not_found", "publication attempt does not exist"))
+    return nil
+  end
+  callback(contracts.ok(vim.deepcopy(attempt)))
+  return nil
+end
+
+function M.claim_operation(opts, callback)
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  return store.transaction({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+    request_id = opts.request_id or ids.new("o"),
+    expected_generation = opts.expected_generation,
+    mutate = function(document)
+      local attempt = find_attempt(document, opts.attempt_id)
+      if not attempt then
+        return contracts.err("attempt_not_found", "publication attempt does not exist")
+      end
+      local operation = find_operation(attempt, opts.operation_id)
+      if not operation then
+        return contracts.err("operation_not_found", "publication operation does not exist")
+      end
+      if operation.state == "acknowledged" then
+        return contracts.ok({
+          document = document,
+          value = { send = false, acknowledged = true, operation = vim.deepcopy(operation) },
+        })
+      end
+      if operation.state == "uncertain" then
+        return contracts.ok({
+          document = document,
+          value = {
+            send = false,
+            uncertain = true,
+            reconciliation_required = true,
+            operation = vim.deepcopy(operation),
+          },
+        })
+      end
+      if operation.state == "in_flight" then
+        return contracts.ok({
+          document = document,
+          value = { send = false, in_flight = true, operation = vim.deepcopy(operation) },
+        })
+      end
+      operation.state = "in_flight"
+      operation.in_flight_at = schema.now()
+      operation.attempted_payload_hash = operation.payload_hash
+      attempt.state = "in_flight"
+      attempt.updated_at = schema.now()
+      return contracts.ok({
+        document = document,
+        value = { send = true, operation = vim.deepcopy(operation) },
+      })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({ generation = result.value.generation, value = result.value.value }))
+  end)
+end
+
+function M.acknowledge(opts, callback)
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  return store.transaction({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+    request_id = opts.request_id or ids.new("o"),
+    mutate = function(document)
+      local attempt = find_attempt(document, opts.attempt_id)
+      if not attempt then
+        return contracts.err("attempt_not_found", "publication attempt does not exist")
+      end
+      local operation = find_operation(attempt, opts.operation_id)
+      if not operation then
+        return contracts.err("operation_not_found", "publication operation does not exist")
+      end
+      if operation.state == "acknowledged" then
+        return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
+      end
+      if operation.state ~= "in_flight" and operation.state ~= "uncertain" then
+        return contracts.err("invalid_action", "operation is not awaiting acknowledgement", {
+          state = operation.state,
+        })
+      end
+      operation.state = "acknowledged"
+      operation.remote = vim.deepcopy(opts.remote or {})
+      operation.acknowledged_at = schema.now()
+      operation.acknowledged_body_hash = opts.body_hash
+      attempt.updated_at = schema.now()
+      attempt.state = attempt_state(attempt)
+      return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({ generation = result.value.generation, operation = result.value.value.operation }))
+  end)
+end
+
+function M.mark_failed(opts, callback)
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  return store.transaction({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+    mutate = function(document)
+      local attempt = find_attempt(document, opts.attempt_id)
+      local operation = attempt and find_operation(attempt, opts.operation_id)
+      if not operation then
+        return contracts.err("operation_not_found", "publication operation does not exist")
+      end
+      if operation.state == "acknowledged" then
+        return contracts.ok({ document = document, value = { operation = operation } })
+      end
+      operation.state = "failed"
+      operation.error = opts.error
+      operation.failed_at = schema.now()
+      attempt.updated_at = schema.now()
+      attempt.state = attempt_state(attempt)
+      return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({ operation = result.value.value.operation }))
+  end)
+end
+
+-- Convert interrupted in-flight operations into uncertain state. Call on
+-- restart/disable before any retry. No transport request is made here.
+function M.recover_in_flight(opts, callback)
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  return store.transaction({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+    mutate = function(document)
+      local recovered = {}
+      for _, attempt in ipairs(document.publication_attempts or {}) do
+        for _, operation in ipairs(attempt.operations or {}) do
+          if operation.state == "in_flight" then
+            operation.state = "uncertain"
+            operation.recovered_at = schema.now()
+            recovered[#recovered + 1] = {
+              attempt_id = attempt.id,
+              operation_id = operation.id,
+            }
+          end
+        end
+        attempt.state = attempt_state(attempt)
+      end
+      return contracts.ok({ document = document, value = { recovered = recovered } })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({ recovered = result.value.value.recovered }))
+  end)
+end
+
+function M.reconcile(opts, callback)
+  local match = opts.match or {}
+  if match.unambiguous ~= true or (match.candidates and #match.candidates > 1) then
+    callback(contracts.ok({ reconciled = false, reason = "ambiguous" }))
+    return nil
+  end
+  if type(match.remote_id) ~= "string" and type(match.node_id) ~= "string" then
+    callback(contracts.err("invalid_request", "reconciliation requires a stable remote identity"))
+    return nil
+  end
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  return store.transaction({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+    mutate = function(document)
+      local attempt = find_attempt(document, opts.attempt_id)
+      local operation = attempt and find_operation(attempt, opts.operation_id)
+      if not operation then
+        return contracts.err("operation_not_found", "publication operation does not exist")
+      end
+      if operation.state ~= "uncertain" and operation.state ~= "in_flight" then
+        return contracts.err("invalid_action", "operation does not require reconciliation", {
+          state = operation.state,
+        })
+      end
+      operation.state = "acknowledged"
+      operation.remote = {
+        node_id = match.node_id or match.remote_id,
+        remote_id = match.remote_id or match.node_id,
+      }
+      operation.reconciled_at = schema.now()
+      operation.reconciliation_evidence = match.evidence
+      attempt.updated_at = schema.now()
+      attempt.state = attempt_state(attempt)
+      return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
+    end,
+  }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({ reconciled = true, operation = result.value.value.operation }))
+  end)
+end
+
+function M.list_attempts(opts, callback)
+  local root = store.resolve_root(opts)
+  if not root.ok then
+    callback(root)
+    return nil
+  end
+  local loaded = store.read_session({
+    storage_root = root.value,
+    session_id = opts.session_id or opts.session,
+  })
+  if not loaded.ok then
+    callback(loaded)
+    return nil
+  end
+  callback(contracts.ok(vim.deepcopy(loaded.value.publication_attempts or {})))
+  return nil
+end
+
 
 return M
