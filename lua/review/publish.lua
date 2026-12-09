@@ -239,8 +239,16 @@ function M.build_plan(opts)
     for _, comment in ipairs(thread.comments or {}) do
       if select_comment(comment) and comment.remote == nil and comment.deleted_at == nil then
         if thread.remote and thread.remote.thread_node_id then
+          local root_rest_id = nil
+          for _, candidate in ipairs(thread.comments or {}) do
+            if candidate.remote and candidate.remote.rest_id then
+              root_rest_id = candidate.remote.rest_id
+              break
+            end
+          end
           operations[#operations + 1] = operation("reply", {
             thread_node_id = thread.remote.thread_node_id,
+            comment_rest_id = root_rest_id,
             body = comment_body(comment),
             hostname = context.hostname,
             owner = context.owner,
@@ -305,6 +313,7 @@ function M.build_plan(opts)
           else
             operations[#operations + 1] = operation("edit_comment", {
               comment_node_id = comment.remote.node_id,
+              comment_rest_id = comment.remote.rest_id,
               body = comment.body,
               hostname = context.hostname,
               owner = context.owner,

@@ -85,6 +85,8 @@ Stable codes established here:
 | `attempt_not_found` | Publication attempt/journal entry does not exist. |
 | `operation_not_found` | Publication operation does not exist. |
 | `reconciliation_required` | Uncertain in-flight operation needs explicit reconciliation. |
+| `authorization_required` | Provider write invoked without an authorized publish context. |
+| `id_family_mismatch` | REST/GraphQL identity families were mixed incorrectly. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -1336,6 +1338,34 @@ Durable lifecycle:
 Tests inject ack-write failure and concurrent local comments between claim and
 ack; the local comment survives and the journal remains uncertain until
 reconciliation.
+
+### 12.16 Journal-controlled GitHub writes
+
+Established by EFW-030 in `providers/github_transport.lua` and
+`providers/github_write.lua`.
+
+Transport gains `rest_write(method, path, body, opts, callback)` using
+`gh api --method <m> --input -` with JSON stdin. Writes are never invoked unless
+the caller constructs an explicit authorized publication execution context
+(`authorized=true`, destination, reviewed head/account). Ordinary read/import/
+render paths cannot invoke writes.
+
+Operation endpoints:
+
+- new inline comments → batch `POST /repos/{owner}/{repo}/pulls/{n}/reviews`
+  with `commit_id`, `event`, review body, and comment payloads; returned
+  review/comment IDs are bound per operation by path+body. Missing or duplicate
+  response matches are `uncertain`, never fabricated.
+- file subjects → separate `POST /pulls/{n}/comments` with `subject_type=file`.
+- replies → REST root-comment replies endpoint using `comment_rest_id`;
+  GraphQL thread IDs are never substituted for REST IDs.
+- edits → REST `PATCH /pulls/comments/{rest_id}` for owned comment baselines.
+- resolve/unresolve → GraphQL `resolveReviewThread`/`unresolveReviewThread` with
+  `threadId` node identity.
+
+Capability/permission/validation/rate-limit/cancellation errors propagate
+unchanged for journal recovery. No branch push/checkout/retarget/Git operation
+is sent; the adapter only calls the provider transport.
 
 ## 13. Headless harness
 

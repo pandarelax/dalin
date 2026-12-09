@@ -82,6 +82,20 @@ local function command_for(spec)
       command[#command + 1] = "-f"
       command[#command + 1] = "variables=" .. vim.json.encode(spec.variables)
     end
+  elseif spec.kind == "write" then
+    vim.list_extend(command, {
+      "--method",
+      spec.method,
+      "-H",
+      "Accept: application/vnd.github+json",
+      "-H",
+      "Content-Type: application/json",
+      "-H",
+      "X-GitHub-Api-Version: " .. M.API_VERSION,
+      "--input",
+      "-",
+      spec.path,
+    })
   else
     vim.list_extend(command, {
       "--method",
@@ -121,6 +135,9 @@ function M.new(opts)
       text = true,
       timeout = opts.timeout or 30000,
     }
+    if spec.stdin ~= nil then
+      process_opts.stdin = spec.stdin
+    end
 
     local completed = false
     local cancelled = false
@@ -232,6 +249,17 @@ function M.new(opts)
       query = query,
       variables = variables,
       hostname = request_opts.hostname,
+    }, callback)
+  end
+
+  function transport.rest_write(method, path, body, request_opts, callback)
+    request_opts = request_opts or {}
+    return execute({
+      kind = "write",
+      method = method,
+      path = path,
+      hostname = request_opts.hostname,
+      stdin = vim.json.encode(body or {}),
     }, callback)
   end
 
