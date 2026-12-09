@@ -81,6 +81,7 @@ Stable codes established here:
 | `immutable_source` | Mutation/apply requested on a non-editable source. |
 | `receipt_failed` | Code mutation succeeded but its receipt was not persisted. |
 | `already_applied` | Suggestion content is already present (idempotent retry). |
+| `plan_stale` | PR head/base changed after a publication plan was prepared. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -1269,6 +1270,40 @@ The M4 gate combines local unchanged-code suggestion apply and PR-owned-worktree
 apply, dirty-buffer/worktree retention, and new-head retention demonstrated by
 EFW-025/EFW-026/EFW-027 tests. No GitHub suggestion publication or automatic
 push is enabled.
+
+### 12.14 Publication eligibility and immutable plans
+
+Established by EFW-028 in `lua/review/publish.lua`.
+
+`publish.fetch_context(transport, locator)` performs read-only `gh` reads of PR
+metadata, account, capabilities, and the provider's actual files/patch diff,
+deriving per-file old/new commentable line sets. Local display context is not
+used as the publication allowlist.
+
+`publish.build_plan({session_id, storage_root|repository, context,
+selected_thread_ids?, selected_comment_ids?, include_summary?, event?})`
+produces `efiew.publication-plan/1` with destination, reviewed head/base,
+account, capabilities, operation IDs, payload hashes, visibility boundaries,
+blocked items, and summary items.
+
+- New saved comments/ranges inside the actual diff → `inline_comment` with
+  RIGHT/LEFT side, line range, head commit; file-scoped feedback →
+  `file_comment`.
+- Off-diff, buffer-only, uncommitted/unmapped, or otherwise ineligible inline
+  feedback → blocked with a reason. With `include_summary`, it becomes an
+  explicit independent `summary` operation instead of silent downgrade.
+- Verified local suggestions become inline suggestion bodies; old-side
+  suggestions are blocked for native publication.
+- Existing remote threads use `thread_node_id` for replies/resolution; remote
+  edits use comment node IDs and preserve last-observed body baselines.
+  Non-author edits and remote/local conflicts are blocked with reasons.
+- New inline/file comments are `batch_review`; replies, edits, resolutions, and
+  summaries are `independent` operations.
+- No drafts are selected by default; selection is explicit.
+
+`publish.validate_plan(plan, context)` rejects changed PR head/base with
+`plan_stale`. Planning performs no provider mutations and does not depend on a
+clean local checkout. Dry-run is therefore read-only.
 
 ## 13. Headless harness
 
