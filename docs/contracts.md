@@ -397,6 +397,69 @@ Duplicate IDs, unsupported schema versions, malformed ranges, bad timestamps,
 and unknown revision references return structured errors (`duplicate_id`,
 `unsupported_schema`, `invalid_range`, `invalid_schema`, etc.).
 
+### 9.4 Conservative anchor resolution
+
+Established by EFW-006 in `lua/review/anchor.lua`.
+
+`anchor.resolve(input, opts)` is pure and accepts:
+
+```lua
+{
+  original = {
+    path, side, scope,
+    start_line, end_line, selected_lines,
+    context_before, context_after,
+    snapshot_id, snapshot_bytes, availability,
+  },
+  candidate = {
+    path, side, snapshot_id, snapshot_bytes, availability,
+  },
+}
+```
+
+`opts.snapshots` may resolve an original snapshot ID to bytes, and
+`opts.rename`/`opts.renames` may supply a verified path mapping.
+
+The result keeps confidence and usability separate:
+
+```lua
+{
+  state = "exact" | "mapped" | "ambiguous" | "missing" | "outdated",
+  method = "snapshot_identity" | "range_diff" | "context_search" | "none",
+  path, side, snapshot_id, start_line, end_line,
+  availability = "saved" | "buffer_only" | "snapshot_only" | "unavailable",
+  reason,
+  matches = { ... },        -- possible matches when ambiguous
+  navigation = { path, start_line, end_line, note }, -- hint only
+  original_preserved = true,
+  apply_allowed, publication_allowed,
+}
+```
+
+Rules:
+
+- Identical snapshot identity keeps the exact range.
+- A changed snapshot maps through a line diff; the original range must be an
+  intact contiguous equal block, and mapped neighbours must stay locally
+  contiguous. Replacement/movement is not treated as a shift.
+- Context search accepts a range only when selected text and available
+  context uniquely match. Repeated code without disambiguating context is
+  `ambiguous`, never nearest-line attachment.
+- Old/new side mismatch, unverified renames, unavailable original snapshots,
+  and unavailable candidates are never attached confidently. Missing original
+  snapshots remain `unavailable` evidence and do not pair old line numbers with
+  new content.
+- `navigation` is always separate from canonical coordinates and never
+  authorizes apply or publication. `apply_allowed`/`publication_allowed` are
+  false for ambiguous, missing, and outdated results; snapshot-only content is
+  not applicable/publishable, and buffer-only content is applicable but not
+  publishable.
+- Original evidence is never mutated.
+
+`anchor.reattach(anchor, selection)` appends an attributed amendment to
+`anchor.amendments`, keeps `anchor.original` byte-identical, and updates
+`anchor.current` to the explicitly selected range.
+
 ## 10. Persistence and network boundaries
 
 - Persisted original evidence and immutable revisions are never overwritten by

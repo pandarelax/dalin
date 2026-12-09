@@ -484,6 +484,64 @@ function M.validate_anchor(anchor, opts)
     return invalid("anchor.current.reason", "current.reason must be a string")
   end
 
+  if anchor.amendments ~= nil then
+    if type(anchor.amendments) ~= "table" then
+      return invalid("anchor.amendments", "anchor.amendments must be a list")
+    end
+    for index, amendment in ipairs(anchor.amendments) do
+      local field = ("anchor.amendments[%d]"):format(index)
+      if type(amendment) ~= "table" then
+        return invalid(field, "anchor amendments must be tables")
+      end
+      if validate_id(amendment.revision_id, "r", field .. ".revision_id") then
+        return invalid(field .. ".revision_id", "amendment revision ID is invalid")
+      end
+      if validate_string(amendment.path, field .. ".path") then
+        return invalid(field .. ".path", "amendment path must be a non-empty string")
+      end
+      if validate_enum(amendment.side, M.SIDES, field .. ".side") then
+        return invalid(field .. ".side", "amendment side is not supported")
+      end
+      local snapshot_error = validate_snapshot_id(amendment.snapshot_id, field .. ".snapshot_id")
+      if snapshot_error then
+        return snapshot_error
+      end
+      local amendment_range_error = validate_range(
+        amendment.start_line,
+        amendment.end_line,
+        field,
+        "range"
+      )
+      if amendment_range_error then
+        return amendment_range_error
+      end
+      if validate_string_array(amendment.selected_lines, field .. ".selected_lines", false) then
+        return invalid(field .. ".selected_lines", "amendment selected_lines must be a list of strings")
+      end
+      local expected = amendment.end_line - amendment.start_line + 1
+      if #amendment.selected_lines ~= expected then
+        return err("snapshot_mismatch", "amendment selected_lines count does not match range", {
+          field = field,
+        })
+      end
+      if validate_string_array(amendment.context_before, field .. ".context_before", true) then
+        return invalid(field .. ".context_before", "amendment context_before must be a list of strings")
+      end
+      if validate_string_array(amendment.context_after, field .. ".context_after", true) then
+        return invalid(field .. ".context_after", "amendment context_after must be a list of strings")
+      end
+      if validate_actor(amendment.actor, field .. ".actor") then
+        return invalid(field .. ".actor", "amendment actor is invalid")
+      end
+      if validate_timestamp(amendment.at, field .. ".at") then
+        return invalid(field .. ".at", "amendment time must be a UTC RFC 3339 timestamp")
+      end
+      if amendment.reason ~= nil and type(amendment.reason) ~= "string" then
+        return invalid(field .. ".reason", "amendment reason must be a string")
+      end
+    end
+  end
+
   if original.snapshot_id and type(opts.snapshots) == "table" then
     local bytes = opts.snapshots[original.snapshot_id]
     if type(bytes) == "string" then
