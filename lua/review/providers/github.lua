@@ -434,7 +434,7 @@ function M.open_pr(opts, callback)
                       and current.base_oid == merge_base
                       and current.head_oid == meta.head_sha
                     then
-                      callback(contracts.ok({ session = existing, revision = current, fetched = false }))
+                      callback(contracts.ok({ session = existing, revision = current, fetched = false, locator = provider }))
                       return
                     end
                     local transaction = store.transaction({
@@ -458,6 +458,7 @@ function M.open_pr(opts, callback)
                         session = stored.value.document,
                         revision = revision.value,
                         fetched = true,
+                        locator = provider,
                       }))
                     end)
                     return transaction
@@ -505,6 +506,7 @@ function M.open_pr(opts, callback)
                       session = stored.value.document,
                       revision = revision.value,
                       fetched = true,
+                      locator = provider,
                     }))
                   end)
                   return transaction

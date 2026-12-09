@@ -75,6 +75,7 @@ Stable codes established here:
 | `provider_metadata_changed` | Provider metadata changed during a fetch race. |
 | `fetch_failed` | Fetching PR objects failed. |
 | `provider_incomplete_pagination` | Provider pagination did not advance or terminated early. |
+| `cache_missing` | Cached/offline PR operation has no existing session data. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -1002,6 +1003,38 @@ normalized observation batch inside one store transaction.
 
 Conflicts, capabilities, and remote deletion flags are exposed on normalized
 API entries for later publication/reconciliation clients.
+
+### 12.4 Read-only PR review integration
+
+Established by EFW-018 in `lua/review/pr.lua`.
+
+`pr.open` is the explicit network entry point:
+
+1. resolve destination and fetch immutable PR refs/revision (`github.open_pr`);
+2. read complete/incomplete conversation observations;
+3. merge them transactionally;
+4. return the PR session, repository descriptor, locator, and observation.
+
+`pr.import` reruns the explicit fetch/normalize/merge flow for an existing PR
+session. Both require an explicitly constructed transport; no GitHub write
+action is registered in this phase.
+
+`pr.open({cached=true})` uses only existing store/owned refs. A missing cache
+returns `cache_missing` with the action needed to fetch; it never silently
+fetches.
+
+`pr.refresh` is offline: it rediscovers the repository, validates context, and
+runs the PR revision refresh through owned refs. It creates no transport and
+makes zero remote requests.
+
+`pr.open_diff` compares the current PR revision's merge-base/head from owned
+refs and opens the builtin viewer with source-aware rows. Imported threads and
+local drafts remain in the same native explorer/thread UI. Local HEAD, index,
+worktree, and untracked files are unchanged by PR open/import.
+
+M2 validates this slice with a fake provider plus local disposable remotes. It
+does not claim current production GitHub endpoint behavior or enable
+publication/PR creation.
 
 ## 13. Headless harness
 

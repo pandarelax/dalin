@@ -808,6 +808,19 @@ function M.select(opts, callback)
 end
 
 local function compare_for_session(session, repository, base, policy, callback)
+  if session.source.kind == "pr" then
+    local current = find_revision(session, session.current_revision_id)
+    if current == nil then
+      return nil, contracts.err("not_found", "PR session has no current revision")
+    end
+    return git.compare({
+      repository = repository,
+      content_source = "commit",
+      head = current.head_oid,
+      base = base or current.base_oid,
+      policy = policy,
+    }, callback)
+  end
   if session.comparison.content_source == "commit" or session.source.kind == "commit" then
     return git.compare({
       repository = repository,
@@ -927,6 +940,9 @@ local function refresh_or_target(opts, callback, target)
       if not result.ok then
         operation.finish(result)
         return
+      end
+      if session.source.kind == "pr" then
+        result.value.comparison.content_source = "pr"
       end
       local built = make_revision(result.value)
       if not built.ok then

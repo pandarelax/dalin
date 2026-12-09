@@ -69,6 +69,7 @@ M.ERROR_CODES = {
   repository_ambiguous = "repository_ambiguous",
   provider_metadata_changed = "provider_metadata_changed",
   fetch_failed = "fetch_failed",
+  cache_missing = "cache_missing",
   not_a_worktree = "not_a_worktree",
   missing_object = "missing_object",
   git_failed = "git_failed",
