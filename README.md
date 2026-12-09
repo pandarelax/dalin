@@ -9,8 +9,8 @@ and checkout-binding layer, the EFW-006 conservative anchor resolver
 (the M0 foundation gate), the EFW-007 conversation/domain API, the
 EFW-008 command parser/lifecycle, the EFW-009 composer/conversation split, the
 EFW-010 builtin diff/snapshot viewer, EFW-011 buffer overlays/offline refresh,
-EFW-012 panel/explorer/navigation, and EFW-013 local command integration
-(the M1 gate).
+EFW-012 panel/explorer/navigation, EFW-013 local command integration
+(the M1 gate), and EFW-014 GitHub transport/destination resolution.
 
 - Product specification: [docs/design/efiew.md](docs/design/efiew.md)
 - Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)

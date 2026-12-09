@@ -61,6 +61,17 @@ Stable codes established here:
 | `invalid_action` | Operation is not allowed in the current thread/comment state. |
 | `invalid_flag` | Command flag is unknown or missing its value. |
 | `no_session` | No review session context is selected for this checkout. |
+| `invalid_url` | GitHub PR URL could not be parsed. |
+| `gh_missing` | `gh` CLI is unavailable. |
+| `auth_required` | GitHub CLI authentication is missing/expired. |
+| `rate_limited` | GitHub rate limit reached. |
+| `permission_denied` | GitHub permission denied. |
+| `validation` | GitHub rejected the request as invalid. |
+| `network_error` | GitHub network request failed. |
+| `provider_error` | Provider request failed for another reason. |
+| `provider_invalid_response` | Provider returned malformed JSON. |
+| `repository_unresolved` | No GitHub remote destination could be resolved. |
+| `repository_ambiguous` | Multiple remotes require explicit selection. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -855,7 +866,53 @@ visual checklist (long Markdown, narrow windows, coexistence with custom
 sign/statuscolumn plugins) remains a recorded release activity rather than
 claimed automated evidence.
 
-## 12. Headless harness
+## 12. GitHub transport and destination resolution
+
+Established by EFW-014 in `lua/review/providers/github.lua` and
+`lua/review/providers/github_transport.lua`.
+
+`github.parse_url` accepts GitHub/GHES pull-request URLs. `github.parse_remote`
+handles HTTPS, SSH (`ssh://` and scp-style), and `git://` remotes.
+`github.resolve({cwd, number|pr|url, remote?, hostname?, owner?, repo?})`:
+
+- explicit URL wins over all inference;
+- explicit hostname/owner/repo overrides remote inference;
+- configured `upstream` wins over `origin` so fork checkouts target the base
+  repository;
+- `origin` is used when upstream is absent;
+- multiple non-upstream/non-origin remotes return `repository_ambiguous` with
+  candidates;
+- no remotes return `repository_unresolved`.
+
+The locator carries hostname/owner/repo/number, source provenance, remote name,
+and URL. No network call is made during resolution.
+
+`github_transport.new({exec?, cwd?, timeout?, env?})` exposes typed read
+operations:
+
+```lua
+transport.rest_get(path, { hostname?, paginate? }, callback)
+transport.graphql(query, variables, { hostname? }, callback)
+```
+
+Commands use argument arrays (`gh api`), `GH_PROMPT_DISABLED=1`, `GH_PAGER=cat`,
+`NO_COLOR=1`, `GIT_TERMINAL_PROMPT=0`, and `GH_HOST` for enterprise hosts. REST
+requests pin `X-GitHub-Api-Version: 2022-11-28`; pagination uses
+`--paginate --slurp`. `exec` is injectable for deterministic fakes.
+
+Errors are structured: `gh_missing`, `auth_required`, `rate_limited`,
+`not_found`, `validation`, `permission_denied`, `network_error`,
+`provider_error`, `provider_invalid_response`, and `cancelled`. Stderr is
+redacted before reporting. Cancellation completes the callback exactly once
+with `in_flight = true` and `uncertain = true`; a late process completion is
+ignored, leaving uncertainty available to future write clients.
+
+`NETWORK_ACTIONS` is limited to `pr`, `import`, `publish`, and `pr-create`.
+Setup, status, health, local parsing, local navigation, export, and offline
+refresh never construct or invoke a transport; tests assert zero process calls
+for those paths.
+
+## 13. Headless harness
 
 Run from any current directory:
 
