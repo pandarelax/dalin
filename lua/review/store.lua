@@ -194,6 +194,16 @@ function M.list_sessions(opts)
           name = result.value.name,
           generation = result.value.generation,
           updated_at = result.value.updated_at,
+          source = {
+            kind = result.value.source.kind,
+            content_source = result.value.source.content_source,
+            checkout_id = result.value.source.checkout_id,
+            repository_id = result.value.source.repository_id,
+            branch = result.value.source.branch,
+            detached = result.value.source.detached,
+            root = result.value.source.root,
+            oid = result.value.source.oid,
+          },
         }
       else
         sessions[#sessions + 1] = { id = name, error = result.error }

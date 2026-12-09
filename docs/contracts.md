@@ -52,6 +52,12 @@ Stable codes established here:
 | `unavailable_snapshot` | Snapshot content is intentionally unavailable. |
 | `unknown_snapshot` | Snapshot object is not present in a store. |
 | `snapshot_read_failed` | File or buffer snapshot capture failed. |
+| `selection_required` | No checkout binding; caller must choose a candidate or start new. |
+| `branch_changed` | Bound session context branch/detached state no longer matches. |
+| `checkout_mismatch` | Session belongs to a different checkout; explicit rebind needed. |
+| `no_binding` | Checkout has no active session binding. |
+| `binding_stale` | Binding references a missing/unloadable session. |
+| `binding_invalid` | Binding file is malformed or has inconsistent identity. |
 | `not_a_worktree` | Repository discovery was requested outside a Git worktree. |
 | `missing_object` | Git object is unavailable offline; no fetch was attempted. |
 | `git_failed` | Git exited unsuccessfully for another reason. |
@@ -460,6 +466,68 @@ Transaction guarantees:
   `after_lock_release` (set with `store.set_fault_hook`).
 
 No network operation ever runs under the store lock.
+
+### 10.2 Sessions, revisions, and bindings
+
+Established by EFW-005 in `lua/review/session.lua`.
+
+`session.start(opts, callback)` creates or resumes a session:
+
+```lua
+{
+  cwd = "/abs/start",              -- or repository = <descriptor>
+  storage_root = "<override>",     -- optional
+  source = "local" | "commit",
+  content_source = "worktree" | "index", -- local only
+  head = "<oid-or-ref>",           -- commit only
+  base = "<ref>",                  -- optional comparison lens
+  name = "label",                  -- optional; auto-named otherwise
+  new = false,                     -- force a distinct session
+  session_id = "s_...",            -- explicit selection
+  resume = false,                  -- allow a changed branch/detached context
+  rebind = false,                  -- allow checkout relocation
+}
+```
+
+Local session source stores `checkout_id`, `repository_id`, root/git/common
+directories, branch/detached context, and initial HEAD. Session IDs never embed
+a branch or head SHA. Each start creates an initial immutable revision from the
+Git comparison; a clean repository produces a revision with zero files.
+
+`session.start` behavior:
+
+- Valid checkout binding + unchanged branch/detached context → resume the bound
+  session.
+- `new = true` → create a distinct session and bind it.
+- Binding branch/detached context changed → `branch_changed`; explicit
+  `resume = true` rebinds the source context.
+- Checkout identity changed (relocation) → `checkout_mismatch`; explicit
+  `rebind = true` updates the source locator.
+- No binding but candidate sessions exist for the checkout/repository (or a
+  recorded root no longer exists) → `selection_required` with candidates; never
+  select by recency or branch name.
+- No candidates → create a new session.
+
+Bindings live at `<root>/bindings/<checkout-id>.json`, one independent atomic
+preference per checkout. Linked worktrees therefore select different sessions
+without a global pointer. `session.read_binding`, `session.current`,
+`session.select`, `session.get`, and `session.list` are available; listing is
+read-only and never prunes or bumps timestamps.
+
+Revisions are append-only manifests with content source, source head, base/head
+OIDs, merge-base, policy, and file version references. `session.refresh`
+rediscovers the current checkout, validates branch/checkout context, captures a
+candidate revision, and appends only when endpoints or file versions changed.
+Existing revisions are never rewritten. A local commit or rebase keeps the
+session ID.
+
+`session.target` changes the comparison base/policy while preserving the
+session's content source (`worktree` stays worktree, `index` stays index,
+`commit` keeps its frozen head). Explicit non-HEAD local targets default to
+`merge-base`; `HEAD` defaults to `direct`. Uncommitted work is never discarded.
+
+Frozen commit sessions store the resolved commit OID in `source.oid`; refresh
+never follows a moved ref. Starting from a different ref creates a new session.
 
 ## 11. Editor lifecycle
 
