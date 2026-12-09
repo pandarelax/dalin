@@ -163,6 +163,7 @@ local function entry_for(document, thread)
     id = thread.id,
     kind = "thread",
     session_id = document.id,
+    root = document.source and document.source.root,
     type = thread.type,
     origin = thread.origin,
     resolution = thread.resolution,
@@ -628,24 +629,49 @@ function M.apply_suggestion(request, callback)
   return transaction
 end
 
-local function unavailable(feature, ticket)
-  return contracts.not_implemented(feature, ticket)
-end
-
-function M.files()
-  return unavailable("files", "EFW-010")
+function M.files(opts)
+  opts = opts or {}
+  local document = load_document(opts)
+  if not document.ok then
+    return document
+  end
+  local revision = nil
+  for _, candidate in ipairs(document.value.revisions or {}) do
+    if candidate.id == document.value.current_revision_id then
+      revision = candidate
+      break
+    end
+  end
+  local files = vim.deepcopy(revision and revision.files or {})
+  return contracts.ok({ files = files, count = #files })
 end
 
 function M.hunks()
-  return unavailable("hunks", "EFW-010")
+  return contracts.err("not_implemented", "hunks require the native diff view", {
+    use = ":Review hunks",
+  })
 end
 
 function M.export(request)
   return require("review.export").run(request)
 end
 
-function M.jump()
-  return unavailable("jump", "EFW-013")
+function M.jump(entry)
+  if type(entry) ~= "table" then
+    return contracts.err("invalid_request", "jump requires a normalized entry")
+  end
+  local current = entry.current or {}
+  local path = current.path or entry.path
+  local line = current.start_line or entry.start_line
+  local root = entry.root
+  if type(path) ~= "string" or type(root) ~= "string" then
+    return contracts.err("invalid_request", "jump requires a source root and path")
+  end
+  vim.cmd("edit! " .. vim.fn.fnameescape(root .. "/" .. path))
+  if line ~= nil then
+    pcall(vim.api.nvim_win_set_cursor, 0, { line, 0 })
+  end
+  return contracts.ok({ bufnr = vim.api.nvim_get_current_buf(), path = path, line = line })
 end
 
 return M

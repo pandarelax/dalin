@@ -4,6 +4,7 @@
 -- file. Session IDs are opaque and never embed branch names or head SHAs.
 -- Refresh appends immutable revisions and never rewrites an existing manifest.
 
+local async = require("review.async")
 local contracts = require("review.contracts")
 local fs = require("review.fs")
 local git = require("review.git")
@@ -140,56 +141,8 @@ function M.get(opts)
   return store.read_session(opts)
 end
 
-local function async_handle(callback)
-  local completed = false
-  local cancelled = false
-  local current = nil
-  local handle = {}
+local async_handle = async.scope
 
-  local function finish(result)
-    if completed then
-      return
-    end
-    completed = true
-    callback(result)
-  end
-
-  function handle.finish(result)
-    finish(result)
-  end
-
-  function handle.set(inner)
-    if completed or cancelled then
-      if inner and inner.cancel then
-        inner.cancel()
-      end
-      return
-    end
-    current = inner
-  end
-
-  function handle.cancel()
-    if completed or cancelled then
-      return false
-    end
-    cancelled = true
-    if current then
-      current.cancel()
-    end
-    finish(contracts.err("cancelled", "session operation cancelled"))
-    return true
-  end
-
-  function handle.is_cancelled()
-    return cancelled
-  end
-
-  function handle.is_done()
-    return completed
-  end
-
-  return handle
-end
 
 local function branch_mismatch(session, repository)
   if session.source.kind ~= "local" then

@@ -93,3 +93,31 @@
   provider boundary is reduced.
 - Extmark candidates are still read from saved content; unsaved overlay
   resolution remains separate by design.
+
+## LP-04 — boundary validation and shared completion scope
+
+- Added `lua/review/async.lua`; session multi-step operations now use one
+  callback-once/cancellation scope. Leaf process handles remain explicit.
+- Removed the bespoke session async-handle body.
+- Tightened read-model boundary access:
+  - `api.files` returns current revision files.
+  - normalized entries include their source root.
+  - `api.jump` uses current verified coordinates and refuses incomplete entries.
+  - ticket-era `files`/`jump` placeholders are gone; `hunks` now points to the
+    native diff command instead of claiming a future-ticket implementation.
+- LP-04 tests: callback-once/cancel/late-inner cleanup, duplicate-ID rejection,
+  newer-schema read-only + no write, configured actor/storage normalization,
+  schema-v1 fixture validation, and files/jump read-model use.
+- Full suite: 166 passed, 0 failed.
+- Production metric change: 50 → 51 files; 20,646 → 20,687 physical;
+  19,334 → 19,371 nonblank. Session async-handle duplication removed; net
+  production growth is small (+41 physical) despite the new scope.
+
+### LP-04 remaining
+
+- Schema/contracts still retain several primitive validators with parallel
+  wording; fully unifying that vocabulary remains future cleanup rather than a
+  behavior gap.
+- `api.hunks` still delegates to the native diff view instead of returning a
+  pure hunk read model.
+- The declarative action table from LP-01 remains outstanding.
