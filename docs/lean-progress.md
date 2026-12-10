@@ -121,3 +121,31 @@
 - `api.hunks` still delegates to the native diff view instead of returning a
   pure hunk read model.
 - The declarative action table from LP-01 remains outstanding.
+
+## LP-05 — correct provider request and review-create binding
+
+- GraphQL transport now sends one documented JSON stdin body
+  `{query, variables}` via `gh api graphql --input -`; variables are no longer
+  wrapped in a string field named `variables`.
+- HTTP-success GraphQL error payloads are surfaced as `provider_error`.
+- Review creation now accepts the documented review-object response without
+  `data.comments`: it lists the created review's comments through the official
+  review-comments endpoint and binds by operation path/body plus coordinates
+  when present.
+- Missing review identity or comment-listing failure remains explicitly
+  uncertain; it is never treated as a successful unbound acknowledgement.
+- LP-05 tests use actual argv/stdin assertions and review-create/comment-list
+  response fixtures.
+- Full suite: 169 passed, 0 failed.
+- Production metric change: 51 files; 20,687 → 20,747 physical;
+  19,371 → 19,429 nonblank. Growth is the explicit review-comment binding path.
+
+### LP-05 remaining
+
+- Pagination traversal is still split between REST `--paginate --slurp` and the
+  conversation-specific cursor loops; both are conservative but not one shared
+  collection helper.
+- Provider import/merge still has its own normalization path rather than sharing
+  the local refresh coordinator.
+- PR command activation/worktree behavior is implemented but still lacks a
+  fake-provider command-level test.

@@ -75,13 +75,9 @@ local function command_for(spec)
       "graphql",
       "-H",
       "X-GitHub-Api-Version: " .. M.API_VERSION,
-      "-f",
-      "query=" .. spec.query,
+      "--input",
+      "-",
     })
-    if spec.variables ~= nil then
-      command[#command + 1] = "-f"
-      command[#command + 1] = "variables=" .. vim.json.encode(spec.variables)
-    end
   elseif spec.kind == "write" then
     vim.list_extend(command, {
       "--method",
@@ -190,6 +186,14 @@ function M.new(opts)
           end
           decoded = value
         end
+        if spec.kind == "graphql" and type(decoded) == "table" and decoded.errors ~= nil then
+          finish(contracts.err("provider_error", "GraphQL returned errors", {
+            errors = decoded.errors,
+            data = decoded.data,
+            request = spec,
+          }))
+          return
+        end
         finish(contracts.ok({
           data = decoded,
           status = result.code,
@@ -248,6 +252,10 @@ function M.new(opts)
       kind = "graphql",
       query = query,
       variables = variables,
+      stdin = vim.json.encode({
+        query = query,
+        variables = variables or {},
+      }),
       hostname = request_opts.hostname,
     }, callback)
   end

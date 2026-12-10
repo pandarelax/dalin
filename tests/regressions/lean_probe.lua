@@ -132,6 +132,11 @@ do
     rest_write = function(_, _, _, _, callback)
       callback(contracts.ok({ data = { id = 42, node_id = "PRR_42", state = "COMMENTED" } }))
     end,
+    rest_get = function(_, _, callback)
+      callback(contracts.ok({
+        data = { { id = 420, node_id = "PRRC_420", path = "a.txt", body = "body", line = 1, side = "RIGHT" } },
+      }))
+    end,
   }
   local result = await(function(opts, done)
     return write.send_batch({ operation }, {

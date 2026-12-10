@@ -59,6 +59,57 @@ local function comment_payload(operation, context)
   return value
 end
 
+local function comment_matches(operation, comment)
+  local payload = operation.payload or {}
+  if comment.path ~= payload.path or comment.body ~= payload.body then
+    return false
+  end
+  if comment.line ~= nil and payload.line ~= nil and comment.line ~= payload.line then
+    return false
+  end
+  if comment.side ~= nil and payload.side ~= nil and comment.side ~= payload.side then
+    return false
+  end
+  return true
+end
+
+local function bind_operations(operations, returned, review_id)
+  local bindings = {}
+  local used = {}
+  for _, operation in ipairs(operations) do
+    local match = nil
+    local matches = 0
+    for index, comment in ipairs(returned or {}) do
+      if not used[index] and comment_matches(operation, comment) then
+        match = comment
+        matches = matches + 1
+      end
+    end
+    if matches == 1 then
+      for index, comment in ipairs(returned or {}) do
+        if comment == match then
+          used[index] = true
+        end
+      end
+      bindings[#bindings + 1] = {
+        operation_id = operation.id,
+        acknowledged = true,
+        remote = bind_comment(match),
+        review_id = review_id,
+      }
+    else
+      bindings[#bindings + 1] = {
+        operation_id = operation.id,
+        acknowledged = false,
+        uncertain = true,
+        reason = matches > 1 and "ambiguous_response_binding" or "missing_response_binding",
+        review_id = review_id,
+      }
+    end
+  end
+  return bindings
+end
+
 function M.send_batch(operations, context, transport, callback)
   local auth_error = authorized(context)
   if auth_error then
@@ -89,52 +140,53 @@ function M.send_batch(operations, context, transport, callback)
       return
     end
     local data = result.value.data or {}
-    local returned = data.comments or {}
-    local bindings = {}
-    local used = {}
-    for _, operation in ipairs(operations) do
-      local match = nil
-      local matches = 0
-      for index, comment in ipairs(returned) do
-        if not used[index]
-          and comment.path == operation.payload.path
-          and comment.body == operation.payload.body
-        then
-          match = comment
-          matches = matches + 1
-        end
-      end
-      if matches == 1 then
-        for index, comment in ipairs(returned) do
-          if comment == match then
-            used[index] = true
+    local review_id = rest_id(data.id)
+    local review = {
+      rest_id = review_id,
+      node_id = data.node_id,
+      state = data.state,
+      url = data.html_url,
+    }
+    local function finish(returned, listing_error)
+      local bindings = bind_operations(operations, returned, review_id)
+      if listing_error ~= nil then
+        for _, binding in ipairs(bindings) do
+          if binding.acknowledged ~= true then
+            binding.reason = "comment_listing_failed"
           end
         end
-        bindings[#bindings + 1] = {
-          operation_id = operation.id,
-          acknowledged = true,
-          remote = bind_comment(match),
-          review_id = rest_id(data.id),
-        }
-      else
-        bindings[#bindings + 1] = {
-          operation_id = operation.id,
-          acknowledged = false,
-          uncertain = true,
-          reason = matches > 1 and "ambiguous_response_binding" or "missing_response_binding",
-          review_id = rest_id(data.id),
-        }
       end
+      callback(contracts.ok({ review = review, bindings = bindings }))
     end
-    callback(contracts.ok({
-      review = {
-        rest_id = rest_id(data.id),
-        node_id = data.node_id,
-        state = data.state,
-        url = data.html_url,
-      },
-      bindings = bindings,
-    }))
+    if type(data.comments) == "table" and #data.comments > 0 then
+      finish(data.comments)
+      return
+    end
+    if review_id == nil then
+      finish({}, "missing_review_id")
+      return
+    end
+    return transport.rest_get(
+      base_path(context) .. "/reviews/" .. review_id .. "/comments?per_page=100",
+      { hostname = context.hostname, paginate = true },
+      function(listed)
+        if not listed.ok then
+          finish({}, listed.error)
+          return
+        end
+        local data_list = listed.value.data or {}
+        local values = data_list
+        if data_list[1] ~= nil and type(data_list[1]) == "table" and data_list[1].id == nil then
+          values = {}
+          for _, page in ipairs(data_list) do
+            for _, comment in ipairs(page) do
+              values[#values + 1] = comment
+            end
+          end
+        end
+        finish(values)
+      end
+    )
   end)
 end
 

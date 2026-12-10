@@ -162,7 +162,10 @@ return {
       end, 5000)
       ctx.truthy(graph_response.ok, "graphql response")
       ctx.truthy(vim.tbl_contains(graph_calls[1].command, "graphql"))
-      ctx.truthy(vim.tbl_contains(graph_calls[1].command, "query=query { viewer { login } }"))
+      ctx.truthy(vim.tbl_contains(graph_calls[1].command, "--input"))
+      local graph_body = vim.json.decode(graph_calls[1].opts.stdin)
+      ctx.eq(graph_body.query, "query { viewer { login } }")
+      ctx.eq(graph_body.variables.first, 5)
 
       local cases = {
         { stderr = "gh auth login required", code = "auth_required" },
