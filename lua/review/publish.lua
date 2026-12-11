@@ -539,7 +539,7 @@ function M.revalidate(opts)
     return contracts.err("invalid_request", "revalidation requires a publication plan")
   end
   local selected = M.selected_operations(plan, selection)
-  if #selected == 0 then
+  if #selected == 0 and opts.allow_empty_selection ~= true then
     return contracts.err("selection_required", "select at least one feedback operation to publish")
   end
   local plan_scope = plan_selection(plan, selection)
@@ -771,12 +771,13 @@ function M.get_attempt(opts, callback)
   return nil
 end
 
-function M.claim_operation(opts, callback)
+function M.transition(opts, callback)
   local root = store.resolve_root(opts)
   if not root.ok then
     callback(root)
     return nil
   end
+  local action = opts.action
   return store.transaction({
     storage_root = root.value,
     session_id = opts.session_id or opts.session,
@@ -791,40 +792,81 @@ function M.claim_operation(opts, callback)
       if not operation then
         return contracts.err("operation_not_found", "publication operation does not exist")
       end
-      if operation.state == "acknowledged" then
-        return contracts.ok({
-          document = document,
-          value = { send = false, acknowledged = true, operation = vim.deepcopy(operation) },
-        })
-      end
-      if operation.state == "uncertain" then
-        return contracts.ok({
-          document = document,
+      local value = nil
+      if action == "claim" then
+        if operation.state == "acknowledged" then
+          value = { send = false, acknowledged = true, operation = vim.deepcopy(operation) }
+        elseif operation.state == "uncertain" then
           value = {
             send = false,
             uncertain = true,
             reconciliation_required = true,
             operation = vim.deepcopy(operation),
-          },
-        })
+          }
+        elseif operation.state == "in_flight" then
+          value = { send = false, in_flight = true, operation = vim.deepcopy(operation) }
+        else
+          operation.state = "in_flight"
+          operation.in_flight_at = schema.now()
+          operation.attempted_payload_hash = operation.payload_hash
+          attempt.state = "in_flight"
+          attempt.updated_at = schema.now()
+          value = { send = true, operation = vim.deepcopy(operation) }
+        end
+      elseif action == "acknowledge" then
+        if operation.state ~= "acknowledged" then
+          if operation.state ~= "in_flight" and operation.state ~= "uncertain" then
+            return contracts.err("invalid_action", "operation is not awaiting acknowledgement", {
+              state = operation.state,
+            })
+          end
+          operation.state = "acknowledged"
+          operation.remote = vim.deepcopy(opts.remote or {})
+          operation.acknowledged_at = schema.now()
+          operation.acknowledged_body_hash = opts.body_hash
+          attempt.updated_at = schema.now()
+          attempt.state = attempt_state(attempt)
+        end
+        value = { operation = vim.deepcopy(operation) }
+      elseif action == "fail" then
+        if operation.state ~= "acknowledged" then
+          operation.state = "failed"
+          operation.error = opts.error
+          operation.failed_at = schema.now()
+          attempt.updated_at = schema.now()
+          attempt.state = attempt_state(attempt)
+        end
+        value = { operation = vim.deepcopy(operation) }
+      elseif action == "uncertain" then
+        if operation.state ~= "acknowledged" then
+          operation.state = "uncertain"
+          operation.error = opts.error
+          operation.uncertain_at = schema.now()
+          attempt.updated_at = schema.now()
+          attempt.state = attempt_state(attempt)
+        end
+        value = { operation = vim.deepcopy(operation) }
+      else
+        return contracts.err("invalid_action", "unsupported publication transition", { action = action })
       end
-      if operation.state == "in_flight" then
-        return contracts.ok({
-          document = document,
-          value = { send = false, in_flight = true, operation = vim.deepcopy(operation) },
-        })
-      end
-      operation.state = "in_flight"
-      operation.in_flight_at = schema.now()
-      operation.attempted_payload_hash = operation.payload_hash
-      attempt.state = "in_flight"
-      attempt.updated_at = schema.now()
-      return contracts.ok({
-        document = document,
-        value = { send = true, operation = vim.deepcopy(operation) },
-      })
+      return contracts.ok({ document = document, value = value })
     end,
   }, function(result)
+    if not result.ok then
+      callback(result)
+      return
+    end
+    callback(contracts.ok({
+      generation = result.value.generation,
+      value = result.value.value,
+    }))
+  end)
+end
+
+function M.claim_operation(opts, callback)
+  opts = vim.deepcopy(opts or {})
+  opts.action = "claim"
+  return M.transition(opts, function(result)
     if not result.ok then
       callback(result)
       return
@@ -834,75 +876,24 @@ function M.claim_operation(opts, callback)
 end
 
 function M.acknowledge(opts, callback)
-  local root = store.resolve_root(opts)
-  if not root.ok then
-    callback(root)
-    return nil
-  end
-  return store.transaction({
-    storage_root = root.value,
-    session_id = opts.session_id or opts.session,
-    request_id = opts.request_id or ids.new("o"),
-    mutate = function(document)
-      local attempt = find_attempt(document, opts.attempt_id)
-      if not attempt then
-        return contracts.err("attempt_not_found", "publication attempt does not exist")
-      end
-      local operation = find_operation(attempt, opts.operation_id)
-      if not operation then
-        return contracts.err("operation_not_found", "publication operation does not exist")
-      end
-      if operation.state == "acknowledged" then
-        return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
-      end
-      if operation.state ~= "in_flight" and operation.state ~= "uncertain" then
-        return contracts.err("invalid_action", "operation is not awaiting acknowledgement", {
-          state = operation.state,
-        })
-      end
-      operation.state = "acknowledged"
-      operation.remote = vim.deepcopy(opts.remote or {})
-      operation.acknowledged_at = schema.now()
-      operation.acknowledged_body_hash = opts.body_hash
-      attempt.updated_at = schema.now()
-      attempt.state = attempt_state(attempt)
-      return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
-    end,
-  }, function(result)
+  opts = vim.deepcopy(opts or {})
+  opts.action = "acknowledge"
+  return M.transition(opts, function(result)
     if not result.ok then
       callback(result)
       return
     end
-    callback(contracts.ok({ generation = result.value.generation, operation = result.value.value.operation }))
+    callback(contracts.ok({
+      generation = result.value.generation,
+      operation = result.value.value.operation,
+    }))
   end)
 end
 
 function M.mark_failed(opts, callback)
-  local root = store.resolve_root(opts)
-  if not root.ok then
-    callback(root)
-    return nil
-  end
-  return store.transaction({
-    storage_root = root.value,
-    session_id = opts.session_id or opts.session,
-    mutate = function(document)
-      local attempt = find_attempt(document, opts.attempt_id)
-      local operation = attempt and find_operation(attempt, opts.operation_id)
-      if not operation then
-        return contracts.err("operation_not_found", "publication operation does not exist")
-      end
-      if operation.state == "acknowledged" then
-        return contracts.ok({ document = document, value = { operation = operation } })
-      end
-      operation.state = "failed"
-      operation.error = opts.error
-      operation.failed_at = schema.now()
-      attempt.updated_at = schema.now()
-      attempt.state = attempt_state(attempt)
-      return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
-    end,
-  }, function(result)
+  opts = vim.deepcopy(opts or {})
+  opts.action = "fail"
+  return M.transition(opts, function(result)
     if not result.ok then
       callback(result)
       return
@@ -912,31 +903,9 @@ function M.mark_failed(opts, callback)
 end
 
 function M.mark_uncertain(opts, callback)
-  local root = store.resolve_root(opts)
-  if not root.ok then
-    callback(root)
-    return nil
-  end
-  return store.transaction({
-    storage_root = root.value,
-    session_id = opts.session_id or opts.session,
-    mutate = function(document)
-      local attempt = find_attempt(document, opts.attempt_id)
-      local operation = attempt and find_operation(attempt, opts.operation_id)
-      if not operation then
-        return contracts.err("operation_not_found", "publication operation does not exist")
-      end
-      if operation.state == "acknowledged" then
-        return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
-      end
-      operation.state = "uncertain"
-      operation.error = opts.error
-      operation.uncertain_at = schema.now()
-      attempt.updated_at = schema.now()
-      attempt.state = attempt_state(attempt)
-      return contracts.ok({ document = document, value = { operation = vim.deepcopy(operation) } })
-    end,
-  }, function(result)
+  opts = vim.deepcopy(opts or {})
+  opts.action = "uncertain"
+  return M.transition(opts, function(result)
     if not result.ok then
       callback(result)
       return
@@ -1103,24 +1072,28 @@ function M.apply_acknowledgements(opts, callback)
             comment.visibility = "remote"
             bound[#bound + 1] = operation.id
           elseif operation.kind == "edit_comment" and comment then
+            local sent_body = operation.payload and operation.payload.body or comment.body
             comment.remote = comment.remote or {}
-            comment.remote.last_observed_body = comment.body
-            comment.remote.body = comment.body
+            comment.remote.last_observed_body = sent_body
+            comment.remote.body = sent_body
+            comment.remote.pending_edit = comment.body ~= sent_body or nil
             bound[#bound + 1] = operation.id
           elseif comment and operation.remote.node_id then
+            local sent_body = operation.payload and operation.payload.body or comment.body
             local remote = vim.deepcopy(comment.remote or {})
             remote.hostname = operation.payload and operation.payload.hostname or remote.hostname
             remote.node_id = operation.remote.node_id
             remote.rest_id = operation.remote.rest_id or remote.rest_id
             remote.url = operation.remote.url or remote.url
             remote.author = comment.author and comment.author.name or remote.author
-            remote.body = comment.body
-            remote.last_observed_body = comment.body
+            remote.body = sent_body
+            remote.last_observed_body = sent_body
+            remote.pending_edit = comment.body ~= sent_body or nil
             if operation.payload and operation.payload.thread_node_id then
               remote.thread_node_id = operation.payload.thread_node_id
             end
             comment.remote = remote
-            comment.visibility = "remote"
+            comment.visibility = comment.body == sent_body and "remote" or "local"
             bound[#bound + 1] = operation.id
           end
         end
@@ -1403,6 +1376,18 @@ local function execute_operations(opts, context, operations, attempt, callback)
     end)
   end
 
+  if #batch == 0 and #summaries == 0
+    and (context_write.event ~= "COMMENT" or (context_write.review_body or "") ~= "")
+  then
+    require("review.providers.github_write").send_batch({}, context_write, opts.transport, function(result)
+      if not result.ok then
+        callback(result)
+        return
+      end
+      run_independents()
+    end)
+    return nil
+  end
   if #batch == 0 then
     run_summaries()
     return nil
@@ -1585,6 +1570,7 @@ function M.create_pending(opts, callback)
       storage_root = opts.storage_root,
       repository = opts.repository,
       event = opts.event,
+      allow_empty_selection = plan.event ~= "COMMENT" or opts.review_body ~= nil,
     })
     if not revalidated.ok then
       callback(revalidated)
@@ -2028,6 +2014,7 @@ function M.submit(opts, callback)
       storage_root = opts.storage_root,
       repository = opts.repository,
       event = opts.event,
+      allow_empty_selection = plan.event ~= "COMMENT" or opts.review_body ~= nil,
     })
     if not revalidated.ok then
       callback(revalidated)

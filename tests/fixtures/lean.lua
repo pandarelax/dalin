@@ -143,6 +143,60 @@ function M.local_session(ctx, repo, opts)
   return repository, stored.value.document, root, revision, file
 end
 
+function M.pr_session(ctx, repo, opts)
+  opts = opts or {}
+  local repository = M.await(ctx, function(cwd, done)
+    return require("review.git").discover({ cwd = cwd }, done)
+  end, repo.dir).value
+  local schema = require("review.schema")
+  local store = require("review.store")
+  local session = require("review.session")
+  local revision = schema.new_revision({
+    content_source = "pr",
+    source_head_oid = opts.head or "head",
+    base_ref = "main",
+    base_oid = opts.base or "base",
+    head_oid = opts.head or "head",
+    policy = "merge-base",
+    files = opts.files or {},
+  }).value
+  local document = schema.new_session({
+    name = opts.name or "Lean PR session",
+    source = {
+      kind = "pr",
+      content_source = "pr",
+      provider = { hostname = "github.com", owner = "base", repo = "repo", number = opts.number or 1 },
+      root = repo.dir,
+    },
+    comparison = {
+      content_source = "pr",
+      base_ref = "main",
+      base_oid = revision.base_oid,
+      head_oid = revision.head_oid,
+      policy = "merge-base",
+    },
+    revisions = { revision },
+    current_revision_id = revision.id,
+  }).value
+  local root = store.resolve_root({ repository = repository }).value
+  local stored = M.await(ctx, function(spec, done)
+    return store.transaction(spec, done)
+  end, {
+    storage_root = root,
+    session_id = document.id,
+    initial_document = document,
+    mutate = function(value)
+      return require("review.contracts").ok({ document = value })
+    end,
+  })
+  assert(stored.ok, vim.inspect(stored.error))
+  local selected = M.await(ctx, function(spec, done)
+    return session.select(spec, done)
+  end, { repository = repository, session_id = document.id })
+  assert(selected.ok, vim.inspect(selected.error))
+  return repository, stored.value.document, root, revision
+end
+
 function M.fake_transport(handler)
   local calls = { reads = {}, writes = {}, graphql = {} }
   local transport = {}

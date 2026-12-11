@@ -149,3 +149,32 @@
   the local refresh coordinator.
 - PR command activation/worktree behavior is implemented but still lacks a
   fake-provider command-level test.
+
+## LP-06 — one publication transition/executor boundary
+
+- Replaced the four duplicated claim/ack/fail/uncertain transaction bodies with
+  one validated `publish.transition` operation; public journal functions are
+  thin adapters.
+- Immediate submission and pending submission still share the same executor
+  loop, batching/dependency grouping, recovery/reconciliation, and sent payload
+  hashes.
+- Review-only approvals/events with zero inline comments now create the intended
+  review event instead of silently sending nothing.
+- Acknowledgements apply the **sent** operation payload body, not the current
+  comment: concurrent local edits remain local with `pending_edit`, while the
+  sent body remains historical remote evidence.
+- LP-06 tests: edit-during-request, review-only approval with zero comments, and
+  claim/ack/fail/retry/uncertain transition consistency.
+- Full suite: 172 passed, 0 failed.
+- Production metric change: 51 files; 20,747 → 20,734 physical;
+  19,429 → 19,415 nonblank. The transition consolidation removes boilerplate.
+
+### LP-06 remaining
+
+- Pending creation still has a small dedicated pre-send path (creating/reusing
+  the pending review) around the shared submission executor; immediate and
+  pending submission share execution but not literally every outer function.
+- Local-to-existing-PR attachment without converting the local source remains
+  an integration gap for the final gate/targeted follow-up.
+- Review comments are fetched as a single listing request; pagination traversal
+  unification remains part of the provider-boundary follow-up.
