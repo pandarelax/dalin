@@ -146,6 +146,7 @@ return {
         ctx.eq(result.adapter, "snacks")
         ctx.truthy(result.handle)
         ctx.eq(captured.title, "Threads")
+        ctx.eq(captured.preview, "preview")
         ctx.eq(#captured.items, 2)
         local formatted = captured.format(items[1])
         ctx.eq(type(formatted), "table", "Snacks format returns highlight chunks")

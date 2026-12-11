@@ -1024,6 +1024,21 @@ function M.threads_command(opts, callback)
         location = location .. ":" .. entry.start_line
       end
       item.text = body ~= "" and (location .. "  " .. body) or location
+      local preview_lines = { location, "" }
+      for _, comment in ipairs(entry.comments or {}) do
+        if not comment.deleted then
+          local author = comment.author and comment.author.name or "comment"
+          for _, line in ipairs(vim.split(comment.body or "", "\n", { plain = true })) do
+            preview_lines[#preview_lines + 1] = author .. ": " .. line
+          end
+          preview_lines[#preview_lines + 1] = ""
+        end
+      end
+      item.preview = {
+        text = table.concat(preview_lines, "\n"),
+        ft = "markdown",
+        loc = false,
+      }
     end
     pickers.select(items, {
       prompt = "Review comments",
@@ -1035,8 +1050,9 @@ function M.threads_command(opts, callback)
         callback(contracts.ok({ count = #filtered, cancelled = true }))
         return
       end
-      callback(thread_view.open(item.entry, {
-        handlers = thread_handlers(context.value, item.entry, opts),
+      local entry = item.entry or item
+      callback(thread_view.open(entry, {
+        handlers = thread_handlers(context.value, entry, opts),
       }))
     end)
     return nil

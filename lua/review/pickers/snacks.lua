@@ -38,12 +38,13 @@ function M.select(items, opts, on_select)
   local picker = snacks.picker.pick({
     title = opts.prompt or "efiew",
     items = items,
+    preview = opts.preview or "preview",
     format = function(item)
       return { { item.text or item.id or tostring(item), "Normal" } }
     end,
     confirm = function(_, item)
       if item ~= nil then
-        on_select(item.entry or item, item.index or item.id)
+        on_select(item, item.index or item.id)
       else
         on_select(nil, nil)
       end
