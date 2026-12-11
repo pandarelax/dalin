@@ -45,10 +45,7 @@ return {
         ctx.truthy(started.ok, "start: " .. vim.inspect(started.error))
         ctx.eq(lifecycle.status().active, true, "lifecycle active")
         local document = started.value.session
-        local panel = started.value.panel
-        ctx.truthy(panel and panel.bufnr, "panel opened")
-        local panel_lines = vim.api.nvim_buf_get_lines(panel.bufnr, 0, -1, false)
-        ctx.truthy(lines_contain(panel_lines, "unresolved: 0"), "panel counts")
+        ctx.eq(started.value.panel, nil, "start does not open the actions panel")
 
         local root = nil
         -- Resolve the binding through the session module for the API requests.

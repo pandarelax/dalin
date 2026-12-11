@@ -31,7 +31,7 @@ end
 
 return {
   {
-    name = "start panel comment and diff comment actions create feedback without injected handlers",
+    name = "start keeps the source view and diff comment actions create feedback without injected handlers",
     tags = { "LP-07" },
     run = function(ctx)
       lean.with_cleanup(function(defer)
@@ -46,20 +46,12 @@ return {
           return local_review.start(opts, done)
         end, { cwd = repo.dir })
         ctx.truthy(started.ok, vim.inspect(started.error))
+        ctx.eq(started.value.panel, nil, "start does not open the actions panel")
         local document = started.value.session
         local repository = lean.await(ctx, function(cwd, done)
           return git.discover({ cwd = cwd }, done)
         end, repo.dir).value
         local root = store.resolve_root({ repository = repository }).value
-        local panel_comment = buffer_mapping(started.value.panel.bufnr, "c")
-        ctx.truthy(panel_comment, "panel c handler")
-        panel_comment()
-        submit_composer(ctx, "panel comment")
-        ctx.wait_for(function()
-          local entries = api.entries({ session = document.id, storage_root = root })
-          return entries.ok and entries.value.count == 1
-        end, 20000, "panel comment persists")
-        ctx.eq(api.entries({ session = document.id, storage_root = root }).value.entries[1].comments[1].body, "panel comment")
 
         repo.write("a.txt", { "one", "two changed", "three", "four" })
         vim.cmd.edit(repo.path("a.txt"))
@@ -84,7 +76,7 @@ return {
         submit_composer(ctx, "diff comment")
         ctx.wait_for(function()
           local entries = api.entries({ session = document.id, storage_root = root })
-          return entries.ok and entries.value.count == 2
+          return entries.ok and entries.value.count == 1
         end, 20000, "diff comment persists")
       end)
     end,
@@ -136,4 +128,46 @@ return {
       end)
     end,
   },
+  {
+    name = "start command notifies efiew started and opens no panel window",
+    tags = { "LP-07" },
+    run = function(ctx)
+      lean.with_cleanup(function(defer)
+        local repo = lean.repo("lean007-start-notify")
+        defer(repo.cleanup)
+        defer(function()
+          lifecycle.disable()
+        end)
+        local previous = vim.fn.getcwd()
+        vim.fn.chdir(repo.dir)
+        defer(function()
+          vim.fn.chdir(previous)
+        end)
+        require("review").setup()
+        vim.cmd.edit(repo.path("a.txt"))
+        local windows = #vim.api.nvim_list_wins()
+        local notifications = {}
+        local original = vim.notify
+        vim.notify = function(message, level)
+          notifications[#notifications + 1] = { message = message, level = level }
+        end
+        defer(function()
+          vim.notify = original
+        end)
+        local commands = require("review.commands")
+        local dispatched = commands.dispatch("start")
+        ctx.truthy(dispatched.ok, "start command dispatched")
+        ctx.wait_for(function()
+          for _, item in ipairs(notifications) do
+            if item.message == "efiew: started" then
+              return true
+            end
+          end
+          return false
+        end, 20000, "start notification")
+        ctx.eq(#vim.api.nvim_list_wins(), windows, "no panel window opened")
+      end)
+    end,
+  },
+
 }

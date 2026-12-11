@@ -22,12 +22,12 @@ local M = {}
 
 local render_presentation
 
-local function notify_result(result)
+local function notify_result(result, success_message)
   if not result.ok then
     vim.notify("efiew: " .. result.error.message, vim.log.levels.ERROR)
     return
   end
-  vim.notify("efiew: done", vim.log.levels.INFO)
+  vim.notify("efiew: " .. (success_message or "done"), vim.log.levels.INFO)
 end
 
 local function with_context(opts, callback)
@@ -237,7 +237,6 @@ function M.start(opts, callback)
       end
       local root = store.resolve_root({ repository = repository }).value
       local source_buf = vim.api.nvim_get_current_buf()
-      local source_win = vim.api.nvim_get_current_win()
       local ok_render, render_error = pcall(render_presentation, {
         session = result.value,
         repository = repository,
@@ -246,35 +245,7 @@ function M.start(opts, callback)
       if not ok_render then
         vim.notify("efiew: preview failed: " .. tostring(render_error), vim.log.levels.WARN)
       end
-      local entries = api.entries({ session = result.value.id, storage_root = root })
-      local panel = explorer.open_panel({
-        session = result.value.id,
-        storage_root = root,
-        session_id = result.value.id,
-        session_name = result.value.name,
-        context = repository.context.branch or "detached",
-        entries = entries.ok and entries.value.entries or {},
-        handlers = {
-          comment = function()
-            if vim.api.nvim_win_is_valid(source_win) then
-              vim.api.nvim_set_current_win(source_win)
-            end
-            M.comment({
-              cwd = repository.root,
-              session_id = result.value.id,
-              source_buf = source_buf,
-              source_win = source_win,
-            }, notify_result)
-          end,
-          diff = function()
-            M.open_diff({ cwd = repository.root, session_id = result.value.id }, notify_result)
-          end,
-          threads = function()
-            M.threads_command({ cwd = repository.root, session_id = result.value.id }, notify_result)
-          end,
-        },
-      })
-      callback(contracts.ok({ session = result.value, panel = panel.value }))
+      callback(contracts.ok({ session = result.value }))
     end)
   end)
   return discovery
@@ -1191,7 +1162,7 @@ function M.restore_bundle(opts, callback)
   end)
 end
 
-local function async_handler(function_name)
+local function async_handler(function_name, success_message)
   return {
     run = function(parsed)
       local opts = {
@@ -1214,14 +1185,16 @@ local function async_handler(function_name)
         bundle = parsed.flags.bundle == true,
         cwd = vim.fn.getcwd(),
       }
-      M[function_name](opts, notify_result)
+      M[function_name](opts, function(result)
+        notify_result(result, success_message)
+      end)
       return contracts.ok({ pending = true })
     end,
   }
 end
 
 function M.register_commands()
-  commands.register("start", async_handler("start"))
+  commands.register("start", async_handler("start", "started"))
   commands.register("comment", async_handler("comment"))
   commands.register("thread", async_handler("open_thread"))
   commands.register("reply", async_handler("reply"))

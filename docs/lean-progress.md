@@ -181,8 +181,8 @@
 
 ## LP-07 — native panel/diff/thread action integration
 
-- `:Review start` captures the source buffer/window before opening the panel and
-  installs real panel `c`/`d`/`t` handlers; no injected handler is required.
+- `:Review start` now leaves the source view in place and does not open the
+  actions panel; explicit explorer/panel surfaces retain their handlers.
 - Diff `c`/visual `c` now create a comment from the selected diff coordinates
   using saved/PR-revision evidence, rather than the old "not wired yet" path.
 - Thread conversation `a`/apply now opens the verified editable source file (or
