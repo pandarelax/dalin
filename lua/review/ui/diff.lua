@@ -274,7 +274,7 @@ function M.open(comparison, opts)
     if opts.on_comment then
       opts.on_comment(selection.value)
     else
-      vim.notify("efiew: comment action is not wired yet", vim.log.levels.WARN)
+      vim.notify("efiew: no comment handler is attached to this view", vim.log.levels.WARN)
     end
   end, "efiew comment")
   map("x", "c", function()
@@ -286,7 +286,7 @@ function M.open(comparison, opts)
     if opts.on_comment then
       opts.on_comment(selection.value)
     else
-      vim.notify("efiew: comment action is not wired yet", vim.log.levels.WARN)
+      vim.notify("efiew: no comment handler is attached to this view", vim.log.levels.WARN)
     end
   end, "efiew comment selection")
 

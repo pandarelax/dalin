@@ -203,3 +203,25 @@
 - Composer/refresh remain separate stateful surfaces by design.
 - Panel `c` operates on the captured source window/cursor; richer source
   selection from the panel is not added.
+
+## LP-08 — consolidated tests and final audit
+
+- Replaced all 39 copied `with_cleanup` test helpers with the shared lean fixture
+  helper.
+- Removed unused API disabled constants and obsolete “not wired yet” UI strings.
+- Added LP-08 audit tests: no copied cleanup helpers, no ticket-era placeholders,
+  compatibility fixtures validate, and the fresh-process regression probe passes
+  (all previously red LP-01/02/05 observations now report fixed).
+- Full suite: 176 passed, 0 failed.
+- Final production metrics: 51 files / 20,892 physical / 19,569 nonblank.
+- Final test metrics: 64 files / 18,275 physical / 16,921 nonblank.
+- Final audit: `docs/lean-final-audit.md`.
+
+### Final verdict
+
+The behavioral safety suite and regression probe are green, but the one-third
+production reduction hypothesis was not met: production is 2.5% larger than the
+baseline. The shared context/refresh/async/fs/provider seams and explicit UI/
+evidence wiring outweighed the deleted duplication. Remaining structural work is
+listed in the final audit (action table, ui/buffer helper, provider pagination/
+import unification, local-to-PR attachment, manual/live evidence).

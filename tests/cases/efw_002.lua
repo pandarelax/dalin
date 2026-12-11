@@ -9,24 +9,7 @@ local process_fixture = require("tests.fixtures.process")
 
 local EMPTY_SHA1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
-local function with_cleanup(fn)
-  local cleanups = {}
-  local function defer(cleanup)
-    cleanups[#cleanups + 1] = cleanup
-  end
-
-  local ok, err = xpcall(function()
-    fn(defer)
-  end, debug.traceback)
-
-  for index = #cleanups, 1, -1 do
-    pcall(cleanups[index])
-  end
-
-  if not ok then
-    error(err, 0)
-  end
-end
+local with_cleanup = require("tests.fixtures.lean").with_cleanup
 
 local function discover(ctx, cwd)
   return ctx.await(function(done)

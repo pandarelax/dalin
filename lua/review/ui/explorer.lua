@@ -121,7 +121,7 @@ function M.open_panel(opts)
     if opts.handlers and opts.handlers.comment then
       opts.handlers.comment()
     else
-      vim.notify("efiew: comment action is not wired yet", vim.log.levels.WARN)
+      vim.notify("efiew: no comment handler is attached to this view", vim.log.levels.WARN)
     end
   end, "efiew comment")
   map("t", function()
@@ -138,7 +138,7 @@ function M.open_panel(opts)
     if opts.handlers and opts.handlers.diff then
       opts.handlers.diff()
     else
-      vim.notify("efiew: diff action is not wired yet", vim.log.levels.WARN)
+      vim.notify("efiew: no diff handler is attached to this panel", vim.log.levels.WARN)
     end
   end, "efiew diff")
   map("?", function()

@@ -15,21 +15,7 @@ local store = require("review.store")
 local publication_ui = require("review.ui.publication")
 local repo_fixture = require("tests.fixtures.repo")
 
-local function with_cleanup(fn)
-  local cleanups = {}
-  local function defer(cleanup)
-    cleanups[#cleanups + 1] = cleanup
-  end
-  local ok, err = xpcall(function()
-    fn(defer)
-  end, debug.traceback)
-  for index = #cleanups, 1, -1 do
-    pcall(cleanups[index])
-  end
-  if not ok then
-    error(err, 0)
-  end
-end
+local with_cleanup = require("tests.fixtures.lean").with_cleanup
 
 local function discover(ctx, cwd)
   return ctx.await(function(done)

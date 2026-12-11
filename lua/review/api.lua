@@ -22,8 +22,6 @@ local DISABLED = {
   thread_deleted = "thread_deleted",
   anchor_not_confident = "anchor_not_confident",
   immutable_source = "immutable_source",
-  suggestion_application_not_implemented = "suggestion_application_not_implemented",
-  agent_reports_not_implemented = "agent_reports_not_implemented",
 }
 
 

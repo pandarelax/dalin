@@ -6,24 +6,7 @@ local contracts = require("review.contracts")
 local repo_fixture = require("tests.fixtures.repo")
 local process_fixture = require("tests.fixtures.process")
 
-local function with_cleanup(fn)
-  local cleanups = {}
-  local function defer(cleanup)
-    cleanups[#cleanups + 1] = cleanup
-  end
-
-  local ok, err = xpcall(function()
-    fn(defer)
-  end, debug.traceback)
-
-  for index = #cleanups, 1, -1 do
-    pcall(cleanups[index])
-  end
-
-  if not ok then
-    error(err, 0)
-  end
-end
+local with_cleanup = require("tests.fixtures.lean").with_cleanup
 
 return {
   {
