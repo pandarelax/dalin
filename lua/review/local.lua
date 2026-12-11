@@ -184,6 +184,27 @@ local function editable_root(context, bufnr)
   return context.session.source.root or context.repository.root
 end
 
+local function editable_source_root(context)
+  for _, resource in ipairs(context.session.owned_resources or {}) do
+    if resource.kind == "worktree" and resource.path and vim.uv.fs_stat(resource.path) then
+      return resource.path
+    end
+  end
+  return context.session.source.root or context.repository.root
+end
+
+local function editable_target(context, entry)
+  local path = (entry.current and entry.current.path) or entry.original.path
+  if type(path) ~= "string" then
+    return nil
+  end
+  local root = editable_source_root(context)
+  if type(root) ~= "string" then
+    return nil
+  end
+  return root .. "/" .. path
+end
+
 
 function M.start(opts, callback)
   opts = opts or {}
@@ -215,11 +236,13 @@ function M.start(opts, callback)
         return
       end
       local root = store.resolve_root({ repository = repository }).value
+      local source_buf = vim.api.nvim_get_current_buf()
+      local source_win = vim.api.nvim_get_current_win()
       local ok_render, render_error = pcall(render_presentation, {
         session = result.value,
         repository = repository,
         root = root,
-      }, vim.api.nvim_get_current_buf())
+      }, source_buf)
       if not ok_render then
         vim.notify("efiew: preview failed: " .. tostring(render_error), vim.log.levels.WARN)
       end
@@ -231,7 +254,25 @@ function M.start(opts, callback)
         session_name = result.value.name,
         context = repository.context.branch or "detached",
         entries = entries.ok and entries.value.entries or {},
-        handlers = {},
+        handlers = {
+          comment = function()
+            if vim.api.nvim_win_is_valid(source_win) then
+              vim.api.nvim_set_current_win(source_win)
+            end
+            M.comment({
+              cwd = repository.root,
+              session_id = result.value.id,
+              source_buf = source_buf,
+              source_win = source_win,
+            }, notify_result)
+          end,
+          diff = function()
+            M.open_diff({ cwd = repository.root, session_id = result.value.id }, notify_result)
+          end,
+          threads = function()
+            M.threads_command({ cwd = repository.root, session_id = result.value.id }, notify_result)
+          end,
+        },
       })
       callback(contracts.ok({ session = result.value, panel = panel.value }))
     end)
@@ -303,6 +344,13 @@ local function thread_handlers(context, entry, opts)
       }), done)
     end,
     apply = function(current, comment, done)
+      local target = editable_target(context, entry)
+      if target == nil then
+        return contracts.err("invalid_request", "conversation has no editable target path")
+      end
+      if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ":p") ~= vim.fn.fnamemodify(target, ":p") then
+        vim.cmd.edit(vim.fn.fnameescape(target))
+      end
       local buffer = vim.api.nvim_get_current_buf()
       return api.apply_suggestion(request(context.session, context.root, opts, {
         thread_id = entry.id,
@@ -457,6 +505,112 @@ function M.open_explorer(opts, callback)
   end)
 end
 
+local function selection_descriptor(context, selection)
+  local path = selection.path
+  local revision = nil
+  for _, candidate in ipairs(context.session.revisions or {}) do
+    if candidate.id == context.session.current_revision_id then
+      revision = candidate
+      break
+    end
+  end
+  local content_source = context.session.comparison.content_source
+  if content_source == "pr" and revision ~= nil then
+    for _, file in ipairs(revision.files or {}) do
+      if file.path == path and file.snapshot_id ~= nil then
+        local object = store.read_object({ storage_root = context.root }, file.snapshot_id)
+        if object.ok then
+          local descriptor = snapshot.from_bytes(object.value, {
+            source = "worktree",
+            path = path,
+            availability = "saved",
+          })
+          if descriptor.ok then
+            return descriptor.value
+          end
+        end
+      end
+    end
+  end
+  local saved = snapshot.read_file(context.repository.root .. "/" .. path, {
+    source = "worktree",
+    path = path,
+  })
+  if saved.ok then
+    return saved.value
+  end
+  return nil
+end
+
+function M.comment_selection(opts, selection, callback)
+  opts = opts or {}
+  return with_context(opts, function(context)
+    if not context.ok then
+      callback(context)
+      return
+    end
+    local descriptor = selection_descriptor(context.value, selection)
+    if descriptor == nil then
+      callback(contracts.err("invalid_request", "selected file content is unavailable", {
+        path = selection.path,
+      }))
+      return
+    end
+    local lines = snapshot.lines(descriptor.bytes)
+    local selected = {}
+    for line = selection.start_line, selection.end_line do
+      if lines[line] == nil then
+        callback(contracts.err("invalid_range", "selection exceeds file content", { line = line }))
+        return
+      end
+      selected[#selected + 1] = lines[line]
+    end
+    local revision_id = context.value.session.current_revision_id
+    local anchor = {
+      scope = selection.scope or (selection.start_line == selection.end_line and "line" or "range"),
+      side = selection.side or "content",
+      original = {
+        revision_id = revision_id,
+        path = selection.path,
+        source = "worktree",
+        snapshot_id = descriptor.id,
+        start_line = selection.start_line,
+        end_line = selection.end_line,
+        selected_lines = selected,
+        context_before = {},
+        context_after = {},
+        availability = "saved",
+      },
+      current = {
+        revision_id = revision_id,
+        path = selection.path,
+        snapshot_id = descriptor.id,
+        state = "exact",
+        start_line = selection.start_line,
+        end_line = selection.end_line,
+        availability = "saved",
+      },
+    }
+    composer.open({
+      title = ("Comment on %s:%d"):format(selection.path, selection.start_line),
+      body = "",
+      on_submit = function(body, done)
+        api.add_thread(request(context.value.session, context.value.root, opts, {
+          anchor = vim.deepcopy(anchor),
+          body = body,
+          snapshots = { [descriptor.id] = descriptor.bytes },
+        }), function(result)
+          if result.ok then
+            render_presentation(context.value)
+          end
+          done(result)
+        end)
+      end,
+    })
+    callback(contracts.ok({ pending = true }))
+  end)
+end
+
 function M.open_diff(opts, callback)
   opts = opts or {}
   return with_context(opts, function(context)
@@ -477,10 +631,16 @@ function M.open_diff(opts, callback)
         callback(result)
         return
       end
+      local on_comment = opts.on_comment
+      if on_comment == nil then
+        on_comment = function(selection)
+          M.comment_selection({ cwd = context.value.repository.root, session_id = document.id }, selection, notify_result)
+        end
+      end
       callback(diff_ui.open(result.value, {
         session_id = document.id,
         revision_id = document.current_revision_id,
-        on_comment = opts.on_comment,
+        on_comment = on_comment,
       }))
     end)
   end)

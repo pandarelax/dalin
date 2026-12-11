@@ -178,3 +178,28 @@
   an integration gap for the final gate/targeted follow-up.
 - Review comments are fetched as a single listing request; pagination traversal
   unification remains part of the provider-boundary follow-up.
+
+## LP-07 — native panel/diff/thread action integration
+
+- `:Review start` captures the source buffer/window before opening the panel and
+  installs real panel `c`/`d`/`t` handlers; no injected handler is required.
+- Diff `c`/visual `c` now create a comment from the selected diff coordinates
+  using saved/PR-revision evidence, rather than the old "not wired yet" path.
+- Thread conversation `a`/apply now opens the verified editable source file (or
+  owned worktree root) before calling suggestion apply; it no longer passes the
+  scratch conversation buffer as the target.
+- Original/current context remains visible through the existing thread view.
+- LP-07 tests: panel comment, diff comment, thread apply targeting source, and
+  application receipt.
+- Full suite: 174 passed, 0 failed.
+- Production metric change: 51 files; 20,734 → 20,894 physical;
+  19,415 → 19,571 nonblank. Growth is explicit native action wiring and diff
+  anchor construction.
+
+### LP-07 remaining
+
+- The small shared `ui/buffer.lua` scratch-buffer helper was not extracted; the
+  explorer/diff/thread modules still have three local scaffolding variants.
+- Composer/refresh remain separate stateful surfaces by design.
+- Panel `c` operates on the captured source window/cursor; richer source
+  selection from the panel is not added.
