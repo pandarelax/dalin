@@ -1,153 +1,136 @@
 # efiew.nvim
 
-Native code review and conversations for Neovim. Drafts and conversations stay
-local until you explicitly export or publish them; source bytes are never rewritten
-by previews, and no review action pushes, checks out, retargets, or submits
-feedback implicitly.
-
-Implemented through EFW-039 (M0–M5 gates and the M6 feature set): local review,
-agent hand-off CLI, GitHub read/import, suggestions and owned worktrees, explicit
-publication with durable recovery, pending reviews, PR creation, bundles,
-maintenance, migrations/health/limits, previews, and an optional Snacks picker.
-
-- Product specification: [docs/design/efiew.md](docs/design/efiew.md)
-- Implementation tickets: [docs/design/efiew-implementation/README.md](docs/design/efiew-implementation/README.md)
-- Shared contracts: [docs/contracts.md](docs/contracts.md)
-- Vim help: [doc/efiew.txt](doc/efiew.txt)
-- Release evidence and current verdict: [docs/release-evidence.md](docs/release-evidence.md)
+Lean native code review for Neovim. Leave line, range, and file comments on any
+repository file, hand feedback to an agent through a headless CLI, and review
+GitHub PRs with explicit read/import/publish actions. Local drafts and previews
+never touch source files, and no action performs implicit network calls, pushes,
+or branch checkouts.
 
 ## Requirements
 
-- Neovim 0.12+
-- Git
-- Lua only; no plugin manager or required third-party runtime dependency
-- `gh` is optional and used only by explicit `pr`, `import`, `publish`, and
-  `pr-create` workflows
+- Neovim **0.12+** (uses builtin `vim.text.diff`)
+- `git`
+- Optional: `gh` for GitHub PR review (`:Review pr`, `import`, `publish`)
+- Optional: `snacks.nvim` for the picker (`ui.picker = "snacks"`)
 
 ## Setup
 
 ```lua
 require("review").setup({
-  storage = { root = nil }, -- nil: <git-common-dir>/review
+  storage = { root = nil },        -- nil => <git-common-dir>/review
   ui = {
     signs = true,
-    preview = "virtual_lines",        -- off | virtual_text | virtual_lines
-    picker = "native",      -- native | snacks
+    preview = "virtual_lines",     -- virtual_lines | virtual_text | off
+    picker = "native",             -- native | snacks
   },
   actor = { name = "reviewer", kind = "human" },
-  limits = {
-    threads = 10000,
-    files = 10000,
-    snapshot_bytes = 10 * 1024 * 1024,
-    diff_bytes = 20 * 1024 * 1024,
-    render_lines = 20000,
-  },
+  context_lines = 3,
+  max_render_lines = 20000,
 })
 ```
 
-`setup()` only validates configuration and registers commands. It creates no
-windows, mappings, namespaces, files, jobs, network requests, or picker
-resources. Snacks is loaded lazily only when selected.
+`setup()` validates configuration and registers `:Review`. It creates no files,
+autocmds, namespaces, windows, jobs, or network calls until an action runs.
 
 ## Quick start
 
+### Local review
+
 ```vim
 :Review start
-:Review comment
-:Review thread
-:Review suggest
-:Review reviewed
+:Review comment                 " comment cursor line or visual range
+:Review comment --file          " file-level comment
+:Review suggest                 " suggest a code replacement
+:Review apply --id <thread-id>  " guarded apply (native u undo)
+:Review thread                  " open thread split at cursor
+:Review find                    " picker over open threads
+:Review next                    " / :Review prev
+:Review diff                    " builtin unified diff viewer
+:Review reviewed                " toggle reviewed mark for current file
+:Review refresh                 " re-resolve anchors against current files
 :Review export --json --out review.json
-:Review disable
+:Review stop
 ```
 
-GitHub read workflow:
+Thread splits support `r` reply, `e` edit, `x` resolve/reopen, `a` apply,
+`d` delete, `g` jump, `q` close, `?` help. The composer uses `<C-s>` to save and
+normal `q` / `<Esc>` to close (prompting when modified). The diff viewer supports
+`]h`/`[h`, `c` comment, `s` suggest, `<CR>` jump, `q` close.
 
-```vim
-:Review pr 42
-:Review import
-:Review diff
-:Review publish --dry-run
-:Review publish
-```
+### Agent hand-off
 
-Pending review and PR creation are separate explicit actions:
-
-```vim
-:Review publish --pending
-:Review publish --submit <attempt-id>
-:Review pr-create --base main --head feature --title "My change" --body "Details"
-```
-
-PR creation never pushes; if the head branch is not available remotely, efiew
-reports the exact `git push -u` step.
-
-## Command families
-
-- Local: `start`, `sessions`, `enable`, `disable`, `target`, `refresh`, `comment`,
-  `suggest`, `apply`, `thread`, `threads`, `find`, `reply`, `resolve`, `reopen`,
-  `reanchor`, `next`, `prev`, `files`, `hunks`, `diff`, `explorer`, `reviewed`,
-  `delete`, `undo`, `export`, `restore`, `toggle`, `clear`, `gc`, `health`,
-  `migrate`, `help`, `status`, `close`.
-- Network: `pr`, `import`, `publish`, `pr-create`.
-- Agent CLI: `bin/review-notes {sessions,show,add,reply,report,export,health,migrate,restore}`.
-
-See [doc/efiew.txt](doc/efiew.txt) for full flags and behavior.
-
-## Publication and recovery
-
-Publication shows a selectable preview and sends only explicitly selected
-operations. Inline comments are one review batch; summaries, file comments,
-replies, edits, and resolutions are explicitly independent. `--dry-run` performs
-no mutation. Changed head/base or payload invalidates the plan.
-
-The durable journal records planned/in-flight/acknowledged/uncertain/failed
-operations. A lost response is `uncertain`; reconcile with a stable remote identity
-before another plan is allowed. Pending reviews track their review ID and defer
-independent operations until explicit submission.
-
-## Agent hand-off
-
-The headless CLI uses the same store/API and never opens UI, publishes, applies
-code, starts agents, or deletes sessions. Agent reports are attributed evidence
-and never resolve feedback automatically.
+`bin/review-notes` is a clean-headless CLI sharing the same store and domain
+modules as the editor. It never opens UI, invokes `gh`, edits files, or resolves
+threads.
 
 ```bash
-bin/review-notes show --session <id> --id <thread-id>
-bin/review-notes add --session <id> --path src/a.lua --start-line 10 --body-file -
-bin/review-notes reply --session <id> --id <thread-id> --body-file -
-bin/review-notes report --session <id> --id <thread-id> --state addressed
+bin/review-notes sessions --repo .
+bin/review-notes list --repo . --all
+bin/review-notes show --repo . --id <thread-id>
+bin/review-notes add --repo . --path src/app.lua --start-line 5 --end-line 7 --body "Please refactor"
+bin/review-notes reply --repo . --id <thread-id> --body-file - < note.md
+bin/review-notes report --repo . --id <thread-id> --state addressed --body "Done"
+bin/review-notes export --repo . --json --all
+bin/review-notes export --repo . --md --all --out feedback.md
 ```
 
-## Maintenance and portability
+`report` records `addressed`, `needs_clarification`, or `declined` evidence and
+never auto-resolves a thread. CLI output is JSON on stdout (or Markdown with
+`export --md`); errors are `{"ok":false,"error":"..."}` on stderr with exit 1, or
+exit 2 for usage/flag errors.
 
-- `export --bundle --out <path>` creates `efiew.bundle/1` including referenced
-  snapshots and a content hash.
-- `restore <bundle> [--merge]` validates everything before writing, maps local
-  checkout identity explicitly, and refuses conflicting history.
-- `clear` is explicit (`tombstones`, `resolved`, `all`, `session`); `gc` never
-  deletes sessions and protects referenced objects, live refs, and dirty work.
-- Newer schemas are inspectable read-only. Migrations take a backup and preserve
-  the previous document on failure.
-- Limits return `limit_exceeded`; cancellation returns `cancelled` without a
-  partial mutation.
+### GitHub PR review
+
+```vim
+:Review pr 42                   " number, #42, or full PR URL; --cached offline
+:Review import                  " merge remote updates into the PR session
+:Review diff                    " inspect fetched base/head snapshots
+:Review publish --dry-run       " eligibility plan without mutations
+:Review publish                 " selectable preview then explicit submit
+:Review publish --approve --body "Looks good"
+```
+
+`:Review pr` fetches read-only refs into `refs/efiew/pr/<n>/{head,base}` and
+never checks out or dirties the working tree. Publish can submit inline comment
+batches, file comments, replies, edits, and resolve/unresolve operations; the
+preview split uses `Space` to toggle, `a`/`n` select all/none, `<CR>`/`s`
+submit, and `q` cancel.
+
+## `:Review` actions (25 + aliases `disable` -> `stop`, `threads` -> `find`)
+
+| Action | Flags | Purpose |
+| --- | --- | --- |
+| `start` | `--new --name <str> --base <ref> --source <str>` | Start or resume local session |
+| `stop` | | Stop UI and clear overlays (`disable`) |
+| `status` | | Concise active session summary |
+| `sessions` | `<id>` | List or switch sessions |
+| `comment` | `--file --type <str> --body <str>` | Add comment at cursor/range or file |
+| `suggest` | `--body <str>` | Suggest replacement for selection |
+| `apply` | `--id <str>` | Apply a suggestion to the buffer |
+| `thread` | `--id <str>` | Open thread at cursor |
+| `reply` | `--id <str> --body <str>` | Reply to thread |
+| `resolve` | `--id <str>` | Resolve thread |
+| `reopen` | `--id <str>` | Reopen thread |
+| `delete` | `--id <str>` | Soft-delete thread |
+| `undo` | | Undo last thread deletion |
+| `find` | `--all --resolved --addressed` | Pick threads (`threads`) |
+| `next` / `prev` | `--all` | Navigate threads in path/line/id order |
+| `diff` | `--base <ref> --staged` | Open builtin unified diff viewer |
+| `refresh` | | Re-resolve thread anchors |
+| `reviewed` | | Toggle reviewed mark for current file |
+| `toggle` | `<preview\|signs\|resolved>` | Toggle preview mode/signs/resolved visibility |
+| `export` | `--json --md --out <path> --all --path <p>` | Export feedback |
+| `help` | | Show command list |
+| `pr` | `--cached --remote <name>` | Open a GitHub PR (`<number\|url>`) |
+| `import` | | Import updates for active PR session |
+| `publish` | `--approve --request-changes --comment --pending --dry-run --body <str>` | Preview/publish PR feedback |
 
 ## Development
 
 ```bash
-nvim --clean --headless -l tests/run.lua --ticket EFW-040
-nvim --clean --headless -l tests/run.lua --phase M6
-nvim --clean --headless -l tests/run.lua --all
-nvim --clean --headless -l tests/run.lua --list
+nvim --clean --headless -l tests/run.lua
+nvim --clean --headless -l tests/run.lua --filter store
+nvim --clean --headless -u tests/manual/init.lua
 ```
 
-Manual bootstrap check:
-
-```bash
-nvim --clean -u tests/manual/init.lua
-```
-
-Automated tests use isolated temporary repositories/stores and fake provider
-transports. They do not prove live GitHub behavior. The v1 release verdict is
-currently blocked pending an assigned disposable owned GitHub destination and the
-manual UI/lifecycle checklist; see [docs/release-evidence.md](docs/release-evidence.md).
+See `doc/efiew.txt` (`:help efiew`) and `docs/design/efiew.md` for design details.

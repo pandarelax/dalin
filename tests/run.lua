@@ -1,7 +1,7 @@
 -- Clean-headless test executable.
 --
 -- Run from anywhere:
---   nvim --clean --headless -l <PLUGIN_ROOT>/tests/run.lua --ticket EFW-001
+--   nvim --clean --headless -l <PLUGIN_ROOT>/tests/run.lua [--filter <substring>]
 
 local script = debug.getinfo(1, "S").source:sub(2)
 local root = vim.fn.fnamemodify(script, ":p:h:h")

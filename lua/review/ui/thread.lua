@@ -1,445 +1,248 @@
--- Conversation split and overlapping-thread selection.
---
--- The view is driven by normalized domain entries. It never edits source text
--- and never picks one overlapping thread silently.
+-- Clean thread split view with buffer-local actions.
 
-local contracts = require("review.contracts")
-local lifecycle = require("review.lifecycle")
 local composer = require("review.ui.composer")
-
+local ui_buffer = require("review.ui.buffer")
 local M = {}
-
 local state = {}
 
-local function buffer_valid(bufnr)
-  return type(bufnr) == "number" and vim.api.nvim_buf_is_valid(bufnr)
+local FOOTER = "r reply · e edit · x resolve/reopen · a apply · d delete · g jump · q close · ? help"
+
+local function author_name(comment)
+  if type(comment.author) == "table" then return comment.author.name or "author" end
+  if type(comment.author) == "string" and comment.author ~= "" then return comment.author end
+  return "author"
 end
 
-function M.is_thread(bufnr)
-  return buffer_valid(bufnr) and state[bufnr] ~= nil
-end
-
-local function range_text(entry)
-  if entry.start_line == nil then
-    return ""
-  end
-  if entry.end_line == entry.start_line then
-    return ":" .. entry.start_line
-  end
-  return (":%d-%d"):format(entry.start_line, entry.end_line)
-end
-
-function M.render_lines(entry)
-  local lines = {}
-  local comment_lines = {}
-
-  lines[#lines + 1] = ("# %s %s%s [%s]"):format(entry.type, entry.path, range_text(entry), entry.resolution)
-  lines[#lines + 1] = ("-- anchor: %s / %s / %s"):format(
-    entry.scope,
-    entry.anchor_state,
-    entry.availability
-  )
-  lines[#lines + 1] = ""
-  lines[#lines + 1] = "## Original evidence"
-  local original = entry.original or {}
-  for _, line in ipairs(original.context_before or {}) do
-    lines[#lines + 1] = "  " .. line
-  end
-  if #(original.selected_lines or {}) > 0 then
-    for _, line in ipairs(original.selected_lines) do
-      lines[#lines + 1] = "> " .. line
-    end
-  elseif entry.scope == "file" then
-    lines[#lines + 1] = "  (file-level conversation)"
-  else
-    lines[#lines + 1] = "  (original lines unavailable)"
-  end
-  for _, line in ipairs(original.context_after or {}) do
-    lines[#lines + 1] = "  " .. line
-  end
-
-  lines[#lines + 1] = ""
-  lines[#lines + 1] = "## Current"
-  if entry.current and entry.current.start_line ~= nil then
-    lines[#lines + 1] = ("  %s:%d-%d (%s)"):format(
-      entry.current.path,
-      entry.current.start_line,
-      entry.current.end_line,
-      entry.current.state
-    )
-  else
-    lines[#lines + 1] = ("  no canonical location (%s)"):format(
-      entry.current and entry.current.state or "missing"
-    )
-  end
-  if entry.current and entry.current.reason then
-    lines[#lines + 1] = "  reason: " .. entry.current.reason
-  end
-  if entry.deleted then
-    lines[#lines + 1] = "  (locally deleted)"
-  end
-
-  lines[#lines + 1] = ""
-  lines[#lines + 1] = "## Comments"
-  for _, comment in ipairs(entry.comments or {}) do
-    local marker = comment.deleted and " [deleted]" or ""
-    local edited = comment.edited and " [edited]" or ""
-    comment_lines[#lines + 1] = comment.id
-    lines[#lines + 1] = ("[%s]%s%s"):format(comment.author and comment.author.name or "author", edited, marker)
+local function comment_lines(thread, lines)
+  local map = {}
+  for _, comment in ipairs(thread.comments or {}) do
+    local edited = comment.edited_at and " [edited]" or ""
+    local local_marker = (comment.remote == nil and thread.remote ~= nil) and " [local]" or ""
+    lines[#lines + 1] = ("**%s**%s%s"):format(author_name(comment), edited, local_marker)
+    map[#lines] = comment.id
     for _, line in ipairs(vim.split(comment.body or "", "\n", { plain = true })) do
-      lines[#lines + 1] = "  " .. line
+      lines[#lines + 1] = line
+    end
+    if comment.suggestion then
+      for _, line in ipairs(comment.suggestion.original_lines or {}) do lines[#lines + 1] = "- " .. line end
+      for _, line in ipairs(comment.suggestion.replacement_lines or {}) do lines[#lines + 1] = "+ " .. line end
     end
     lines[#lines + 1] = ""
   end
-
-  if #(entry.reports or {}) > 0 then
-    lines[#lines + 1] = "## Agent reports"
-    for _, report in ipairs(entry.reports) do
-      local historical = report.historical or report.applicable_to_current == false
-      lines[#lines + 1] = ("[%s]%s inspected %s"):format(
-        report.state,
-        historical and " (historical)" or "",
-        report.inspected_revision_id or "?"
-      )
-      for _, line in ipairs(vim.split(report.body or "", "\n", { plain = true })) do
-        lines[#lines + 1] = "  " .. line
-      end
-      lines[#lines + 1] = ""
-    end
-  end
-
-  lines[#lines + 1] = "## Actions (buffer-local)"
-  for _, action in ipairs(entry.actions or {}) do
-    if action.enabled then
-      lines[#lines + 1] = "  " .. action.id
-    else
-      lines[#lines + 1] = ("  %s (disabled: %s)"):format(action.id, action.disabled_reason or "unavailable")
-    end
-  end
-
-  return lines, comment_lines
+  return map
 end
 
-local function set_lines(bufnr, lines)
-  vim.bo[bufnr].modifiable = true
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-  vim.bo[bufnr].modifiable = false
-end
+function M.render_lines(thread)
+  local lines = {}
+  local anchor = thread.anchor or {}
+  local original = anchor.original or {}
+  local current = anchor.current or {}
+  local path = current.path or original.path or "?"
+  local start_line = original.start_line
+  local end_line = original.end_line or start_line
+  if current.start_line and (current.state == "exact" or current.state == "mapped") then
+    start_line, end_line = current.start_line, current.end_line or current.start_line
+  end
+  local range = ""
+  if anchor.scope ~= "file" and type(start_line) == "number" then
+    range = start_line == (end_line or start_line) and (":" .. start_line) or (":%d-%d"):format(start_line, end_line)
+  end
+  local cstate = current.state or "exact"
+  local badge = (cstate ~= "exact" and cstate ~= "mapped") and (" [" .. cstate .. "]") or ""
+  lines[#lines + 1] = ("# [%s] %s%s (%s)%s"):format(
+    thread.type or "issue", path, range, thread.resolution or "open", badge
+  )
 
-function M.action(entry, id)
-  for _, action in ipairs(entry.actions or {}) do
-    if action.id == id then
-      return action
-    end
-  end
-  return nil
-end
-
-local function finish_action(bufnr, result)
-  if not result.ok then
-    vim.notify("efiew: " .. result.error.message, vim.log.levels.ERROR)
-    return
-  end
-  if result.value and result.value.entry then
-    M.refresh(bufnr, result.value.entry)
-  end
-end
-
-local function invoke(bufnr, handler, first, second)
-  local completed = false
-  local function done(result)
-    if completed then
-      return
-    end
-    completed = true
-    finish_action(bufnr, result)
-  end
-  local ok, returned
-  if second == nil then
-    ok, returned = pcall(handler, first, done)
+  if anchor.scope == "file" then
+    lines[#lines + 1] = "(file-level comment)"
   else
-    ok, returned = pcall(handler, first, second, done)
+    for _, line in ipairs(original.context_before or {}) do lines[#lines + 1] = "  " .. line end
+    for _, line in ipairs(original.selected_lines or {}) do lines[#lines + 1] = "> " .. line end
+    for _, line in ipairs(original.context_after or {}) do lines[#lines + 1] = "  " .. line end
   end
-  if not ok then
-    vim.notify("efiew: " .. tostring(returned), vim.log.levels.ERROR)
-    return
+
+  lines[#lines + 1] = ""
+  local row_to_comment = comment_lines(thread, lines)
+
+  if #(thread.reports or {}) > 0 then
+    lines[#lines + 1] = "## Reports"
+    for _, report in ipairs(thread.reports) do
+      local author = author_name(report.actor)
+      local body = report.body ~= nil and report.body ~= "" and (" — " .. report.body) or ""
+      lines[#lines + 1] = ("- [%s] %s%s"):format(report.state or "report", author, body)
+    end
+    lines[#lines + 1] = ""
   end
-  if contracts.is_result(returned) then
-    done(returned)
-  end
+  lines[#lines + 1] = FOOTER
+  return lines, row_to_comment
 end
 
-local function context_lines(entry)
-  local context = {}
-  for _, line in ipairs(entry.original.context_before or {}) do
-    context[#context + 1] = line
-  end
-  for _, line in ipairs(entry.original.selected_lines or {}) do
-    context[#context + 1] = line
-  end
-  for _, line in ipairs(entry.original.context_after or {}) do
-    context[#context + 1] = line
-  end
-  return context
+function M.is_thread(bufnr)
+  return type(bufnr) == "number" and vim.api.nvim_buf_is_valid(bufnr) and state[bufnr] ~= nil
 end
 
-local function submit_with(handler, first, body, done, view_bufnr)
-  local completed = false
-  local function finish(result)
-    if completed then
-      return
-    end
-    completed = true
-    if result.ok then
-      finish_action(view_bufnr, result)
-    end
-    done(result)
+local function close(bufnr)
+  state[bufnr] = nil
+  ui_buffer.close(bufnr)
+  return true, nil
+end
+
+function M.close(bufnr)
+  if not M.is_thread(bufnr) then return nil, "not a thread buffer" end
+  return close(bufnr)
+end
+
+function M.close_all()
+  for _, bufnr in ipairs(vim.tbl_keys(state)) do close(bufnr) end
+  state = {}
+end
+
+local function refresh(bufnr, thread)
+  local info = state[bufnr]
+  if not info then return end
+  if type(thread) == "table" and thread.id and thread.comments then info.thread = thread end
+  local lines, rows = M.render_lines(info.thread)
+  info.comment_lines = rows
+  ui_buffer.set_lines(bufnr, lines)
+  info.lines = lines
+end
+
+function M.refresh(bufnr, thread)
+  if not M.is_thread(bufnr) then return nil, "not a thread buffer" end
+  refresh(bufnr, thread)
+  return true, nil
+end
+
+local function apply_result(bufnr, result, err, close_after)
+  if err then
+    vim.notify("efiew: " .. tostring(err), vim.log.levels.ERROR)
+    return false
   end
-  local ok, returned = pcall(handler, first, body, finish)
-  if not ok then
-    done(contracts.err("invalid_request", "composer handler failed", { error = tostring(returned) }))
-    return
+  local info = state[bufnr]
+  if not info then return true end
+  local updated = result
+  if type(updated) == "table" and type(updated.thread) == "table" then updated = updated.thread end
+  local on_change = info.on_change
+  if close_after then
+    close(bufnr)
+  else
+    refresh(bufnr, type(updated) == "table" and updated.id and updated.comments and updated or nil)
   end
-  if contracts.is_result(returned) then
-    finish(returned)
-  end
+  if type(on_change) == "function" then pcall(on_change) end
+  return true
 end
 
 local function open_reply(bufnr)
   local info = state[bufnr]
-  local action = M.action(info.entry, "reply")
-  if not action or not action.enabled then
-    vim.notify("efiew: reply disabled: " .. (action and action.disabled_reason or "unavailable"), vim.log.levels.WARN)
-    return
-  end
-  local opener = info.handlers.reply
-  if opener == nil then
+  local handler = info.handlers.reply
+  if type(handler) ~= "function" then
     vim.notify("efiew: reply handler is not available", vim.log.levels.WARN)
     return
   end
   composer.open({
-    title = "Reply to " .. info.entry.display_label,
-    context = context_lines(info.entry),
+    title = "Reply",
+    placeholder = "Write a reply…",
     body = "",
-    on_submit = function(body, done)
-      submit_with(opener, info.entry, body, done, bufnr)
+    on_submit = function(body)
+      local result, err = handler(info.thread, body)
+      if err then return nil, err end
+      apply_result(bufnr, result, nil, false)
+      return true, nil
     end,
   })
 end
 
 local function open_edit(bufnr)
   local info = state[bufnr]
-  local cursor = vim.api.nvim_win_get_cursor(0)[1]
-  local comment_id = info.comment_lines[cursor]
-  if comment_id == nil then
-    vim.notify("efiew: place the cursor on a comment header to edit", vim.log.levels.WARN)
+  local handler = info.handlers.edit
+  if type(handler) ~= "function" then
+    vim.notify("efiew: edit handler is not available", vim.log.levels.WARN)
     return
   end
-  local target = nil
-  for _, comment in ipairs(info.entry.comments or {}) do
-    if comment.id == comment_id then
-      target = comment
-      break
+  local row = info.win and vim.api.nvim_win_is_valid(info.win) and vim.api.nvim_win_get_cursor(info.win)[1] or 0
+  local target
+  local comment_id = info.comment_lines and info.comment_lines[row]
+  if comment_id then
+    for _, comment in ipairs(info.thread.comments or {}) do
+      if comment.id == comment_id then target = comment break end
     end
   end
-  if not target or target.deleted then
-    vim.notify("efiew: comment cannot be edited", vim.log.levels.WARN)
-    return
+  if not target then
+    local comments = info.thread.comments or {}
+    target = comments[#comments]
   end
-  local handler = info.handlers.edit
-  if handler == nil then
-    vim.notify("efiew: edit handler is not available", vim.log.levels.WARN)
+  if not target then
+    vim.notify("efiew: no comment to edit", vim.log.levels.WARN)
     return
   end
   composer.open({
     title = "Edit comment",
-    context = context_lines(info.entry),
-    body = target.body,
-    on_submit = function(body, done)
-      submit_with(handler, target, body, done, bufnr)
+    placeholder = "Edit comment…",
+    body = target.body or "",
+    on_submit = function(body)
+      local result, err = handler(info.thread, target, body)
+      if err then return nil, err end
+      apply_result(bufnr, result, nil, false)
+      return true, nil
     end,
   })
 end
 
-local function run_named(bufnr, action_id, handler_id)
+local function run_handler(bufnr, name, close_after)
   local info = state[bufnr]
-  local action = M.action(info.entry, action_id)
-  if not action or not action.enabled then
-    vim.notify(
-      "efiew: " .. action_id .. " disabled: " .. (action and action.disabled_reason or "unavailable"),
-      vim.log.levels.WARN
-    )
+  local handler = info.handlers[name]
+  if type(handler) ~= "function" then
+    vim.notify("efiew: " .. name .. " handler is not available", vim.log.levels.WARN)
     return
   end
-  local handler = info.handlers[handler_id]
-  if handler == nil then
-    vim.notify("efiew: " .. action_id .. " handler is not available", vim.log.levels.WARN)
+  local ok, result, err = pcall(handler, info.thread)
+  if not ok then
+    vim.notify("efiew: " .. tostring(result), vim.log.levels.ERROR)
     return
   end
-  invoke(bufnr, handler, info.entry)
+  apply_result(bufnr, result, err, close_after)
 end
 
-local function run_apply(bufnr)
+local function toggle_resolution(bufnr)
   local info = state[bufnr]
-  local action = M.action(info.entry, "apply")
-  if not action or not action.enabled then
-    vim.notify(
-      "efiew: apply disabled: " .. (action and action.disabled_reason or "unavailable"),
-      vim.log.levels.WARN
-    )
-    return
-  end
-  local suggestion_comment = nil
-  for _, comment in ipairs(info.entry.comments or {}) do
-    if comment.suggestion and not comment.deleted then
-      suggestion_comment = comment
-      break
-    end
-  end
-  if suggestion_comment == nil then
-    vim.notify("efiew: no suggestion payload", vim.log.levels.WARN)
-    return
-  end
-  local handler = info.handlers.apply
-  if handler == nil then
-    vim.notify("efiew: apply handler is not available", vim.log.levels.WARN)
-    return
-  end
-  invoke(bufnr, handler, info.entry, suggestion_comment)
+  local name = (info.thread.resolution or "open") == "resolved" and "reopen" or "resolve"
+  run_handler(bufnr, name, false)
 end
 
-function M.reply(bufnr)
-  open_reply(bufnr)
-end
-
-function M.edit(bufnr)
-  open_edit(bufnr)
-end
-
-function M.resolve(bufnr)
-  run_named(bufnr, "resolve", "resolve")
-end
-
-function M.reopen(bufnr)
-  run_named(bufnr, "reopen", "reopen")
-end
-
-function M.open(entry, opts)
+function M.open(thread, opts)
   opts = opts or {}
-  if type(entry) ~= "table" then
-    return contracts.err("invalid_request", "thread view requires an entry")
-  end
-  local bufnr = vim.api.nvim_create_buf(false, true)
-  vim.bo[bufnr].buftype = "nofile"
-  vim.bo[bufnr].bufhidden = "wipe"
-  vim.bo[bufnr].swapfile = false
-  vim.bo[bufnr].filetype = "markdown"
-
-  local lines, comment_lines = M.render_lines(entry)
-  set_lines(bufnr, lines)
-
-  local win = nil
-  if opts.split ~= false then
-    vim.cmd("botright split")
-    win = vim.api.nvim_get_current_win()
-    vim.api.nvim_win_set_buf(win, bufnr)
-  else
-    win = vim.api.nvim_get_current_win()
-    vim.api.nvim_win_set_buf(win, bufnr)
-  end
-
-  state[bufnr] = {
-    entry = entry,
-    win = win,
-    handlers = opts.handlers or {},
-    comment_lines = comment_lines,
-  }
-  vim.b[bufnr].efiew_thread = true
-
-  local function map(lhs, rhs, desc)
-    vim.keymap.set("n", lhs, rhs, { buffer = bufnr, desc = desc, nowait = true })
-  end
-  map("q", function()
-    M.close(bufnr)
-  end, "efiew close thread")
-  map("r", function()
-    open_reply(bufnr)
-  end, "efiew reply")
-  map("e", function()
-    open_edit(bufnr)
-  end, "efiew edit comment")
-  map("x", function()
-    run_named(bufnr, "resolve", "resolve")
-  end, "efiew resolve")
-  map("X", function()
-    run_named(bufnr, "reopen", "reopen")
-  end, "efiew reopen")
-  map("a", function()
-    run_apply(bufnr)
-  end, "efiew apply suggestion")
-  map("?", function()
-    vim.notify("efiew thread: q close, r reply, e edit, x resolve, X reopen", vim.log.levels.INFO)
-  end, "efiew help")
-
-  lifecycle.own_buffer(bufnr, { scratch = true })
-  lifecycle.own_window(win, { close = true })
-  return contracts.ok({ bufnr = bufnr, win = win })
-end
-
-function M.refresh(bufnr, entry)
-  if not M.is_thread(bufnr) then
-    return contracts.err("invalid_request", "not a thread buffer")
-  end
-  local info = state[bufnr]
-  local cursor = vim.api.nvim_win_get_cursor(info.win)
-  local lines, comment_lines = M.render_lines(entry)
-  info.entry = entry
-  info.comment_lines = comment_lines
-  set_lines(bufnr, lines)
-  pcall(vim.api.nvim_win_set_cursor, info.win, {
-    math.min(cursor[1], #lines),
-    cursor[2],
+  if type(thread) ~= "table" then return nil, nil, "thread view requires a thread" end
+  local handlers = opts.handlers or opts
+  local bufnr, win = ui_buffer.open_split({
+    name = "efiew://thread/" .. tostring(thread.id or "thread"),
+    filetype = "markdown",
+    split = opts.split,
   })
-  return contracts.ok(true)
-end
+  local info = {
+    thread = thread,
+    win = win,
+    handlers = handlers,
+    on_change = opts.on_change,
+    comment_lines = {},
+  }
+  state[bufnr] = info
+  vim.b[bufnr].efiew_thread = true
+  refresh(bufnr, thread)
+  vim.bo[bufnr].modifiable = false
+  vim.bo[bufnr].readonly = true
 
-function M.close(bufnr)
-  if not M.is_thread(bufnr) then
-    return contracts.err("invalid_request", "not a thread buffer")
-  end
-  local info = state[bufnr]
-  state[bufnr] = nil
-  if info.win and vim.api.nvim_win_is_valid(info.win) then
-    pcall(vim.api.nvim_win_close, info.win, true)
-  end
-  if vim.api.nvim_buf_is_valid(bufnr) then
-    pcall(vim.api.nvim_buf_delete, bufnr, { force = true })
-  end
-  return contracts.ok(true)
-end
-
--- Overlapping threads always produce a chooser; a single entry is returned
--- directly and an empty list selects nothing.
-function M.select(entries, on_select)
-  if type(entries) ~= "table" then
-    on_select(nil)
-    return
-  end
-  if #entries == 0 then
-    on_select(nil)
-    return
-  end
-  if #entries == 1 then
-    on_select(entries[1])
-    return
-  end
-  local labels = {}
-  for index, entry in ipairs(entries) do
-    labels[index] = ("%d. %s [%s]"):format(index, entry.display_label, entry.id)
-  end
-  vim.ui.select(labels, { prompt = "Select a conversation" }, function(_, index)
-    on_select(index and entries[index] or nil)
-  end)
+  local function map(lhs, fn, desc) ui_buffer.map(bufnr, "n", lhs, fn, desc) end
+  map("r", function() open_reply(bufnr) end, "efiew reply")
+  map("e", function() open_edit(bufnr) end, "efiew edit comment")
+  map("x", function() toggle_resolution(bufnr) end, "efiew resolve/reopen")
+  map("a", function() run_handler(bufnr, "apply", false) end, "efiew apply suggestion")
+  map("d", function() run_handler(bufnr, "delete", true) end, "efiew delete thread")
+  map("g", function() run_handler(bufnr, "jump", false) end, "efiew jump to source")
+  map("q", function() close(bufnr) end, "efiew close thread")
+  map("?", function()
+    vim.notify("efiew: " .. FOOTER, vim.log.levels.INFO)
+  end, "efiew thread help")
+  return bufnr, win, nil
 end
 
 return M

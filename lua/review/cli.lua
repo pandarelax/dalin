@@ -1,7 +1,4 @@
--- Clean-headless review-notes CLI. JSON to stdout, errors to stderr/nonzero.
--- This module uses the same domain API/store as the editor and never opens UI
--- or invokes provider transport.
-
+-- Headless bin/review-notes CLI over the shared review modules.
 local this_file = debug.getinfo(1, "S").source:sub(2)
 local plugin_root = vim.fn.fnamemodify(this_file, ":p:h:h:h")
 package.path = table.concat({
@@ -11,547 +8,289 @@ package.path = table.concat({
   package.path,
 }, ";")
 vim.opt.runtimepath:prepend(plugin_root)
-
-local api = require("review.api")
-local contracts = require("review.contracts")
-local fs = require("review.fs")
+local anchor = require("review.anchor")
+local export = require("review.export")
 local git = require("review.git")
-local ids = require("review.id")
-local session = require("review.session")
-local snapshot = require("review.snapshot")
 local store = require("review.store")
-
+local threads = require("review.threads")
 local M = {}
-
-local VALUE_FLAGS = {
-  repo = true,
-  ["storage-root"] = true,
-  session = true,
-  id = true,
-  ["body-file"] = true,
-  actor = true,
-  ["actor-kind"] = true,
-  ["request-id"] = true,
-  ["expected-generation"] = true,
-  ["expected-file-hash"] = true,
-  file = true,
-  path = true,
-  ["start-line"] = true,
-  ["end-line"] = true,
-  type = true,
-  state = true,
-  revision = true,
-  hash = true,
-  resolution = true,
-  out = true,
+local SPECS = {
+  sessions = { repo = "str", ["storage-root"] = "str" },
+  list = { repo = "str", ["storage-root"] = "str", session = "str", path = "str", type = "str", all = "bool" },
+  show = { repo = "str", ["storage-root"] = "str", session = "str", id = "str" },
+  add = {
+    repo = "str", ["storage-root"] = "str", session = "str", path = "str", ["start-line"] = "str",
+    ["end-line"] = "str", file = "bool", type = "str", body = "str", ["body-file"] = "str",
+    actor = "str", ["actor-kind"] = "str",
+  },
+  reply = {
+    repo = "str", ["storage-root"] = "str", session = "str", id = "str", body = "str",
+    ["body-file"] = "str", actor = "str", ["actor-kind"] = "str",
+  },
+  report = {
+    repo = "str", ["storage-root"] = "str", session = "str", id = "str", state = "str", body = "str",
+    ["body-file"] = "str", actor = "str", ["actor-kind"] = "str",
+  },
+  export = {
+    repo = "str", ["storage-root"] = "str", session = "str", out = "str", path = "str",
+    json = "bool", md = "bool", all = "bool",
+  },
 }
-
-local BOOLEAN_FLAGS = {
-  json = true,
-  md = true,
-  ["include-resolved"] = true,
-  ["include-deleted"] = true,
-  bundle = true,
-  merge = true,
-}
-
-local function parse(argv)
-  local flags = {}
-  local positionals = {}
-  local index = 1
-  while index <= #argv do
-    local token = argv[index]
-    if token:sub(1, 2) == "--" then
-      local key = token:sub(3)
-      if VALUE_FLAGS[key] then
-        local value = argv[index + 1]
-        if value == nil then
-          return nil, "--" .. key .. " requires a value"
-        end
-        if key == "hash" then
-          flags.hash = flags.hash or {}
-          flags.hash[#flags.hash + 1] = value
-        else
-          flags[key] = value
-        end
-        index = index + 2
-      elseif BOOLEAN_FLAGS[key] then
-        flags[key] = true
-        index = index + 1
-      else
-        return nil, "unknown flag --" .. key
-      end
-    else
-      positionals[#positionals + 1] = token
-      index = index + 1
-    end
-  end
-  return { flags = flags, positionals = positionals }
-end
-
 local function absolute(path)
   local result = vim.fn.fnamemodify(path, ":p")
-  if #result > 1 then
-    result = result:gsub("/+$", "")
-  end
-  return result
+  return #result > 1 and result:gsub("/+$", "") or result
 end
-
-local function run_async(fn, spec, timeout)
-  local done = false
-  local result = nil
-  fn(spec, function(value)
-    result = value
-    done = true
-  end)
-  vim.wait(timeout or 20000, function()
-    return done
-  end, 10)
-  if not done then
-    return contracts.err("timeout", "operation timed out")
-  end
-  return result
-end
-
-local function discover(flags)
-  local cwd = flags.repo and absolute(flags.repo) or vim.fn.getcwd()
-  return run_async(function(spec, done)
-    return git.discover(spec, done)
-  end, { cwd = cwd }, 15000)
-end
-
-local function resolve_context(parsed)
-  local flags = parsed.flags
-  local storage_root = flags["storage-root"] and absolute(flags["storage-root"]) or nil
-  local repository = nil
-  if flags.repo or storage_root == nil then
-    local found = discover(flags)
-    if not found.ok then
-      return found
+local function usage_error(message) return nil, message, 2 end
+local function parse(command, argv)
+  local spec = SPECS[command]
+  if not spec then return nil, "unknown command: " .. tostring(command), 2 end
+  local flags, index = {}, 2
+  while index <= #argv do
+    local token = argv[index]
+    if token == "--" then
+      index = index + 1
+      if index <= #argv then return usage_error("unexpected argument: " .. tostring(argv[index])) end
+    elseif token:sub(1, 2) == "--" then
+      local name, value = token:match("^%-%-([^=]+)=(.*)$")
+      local has_eq = name ~= nil
+      if not name then name = token:sub(3) end
+      local kind = spec[name]
+      if not kind then return usage_error("unknown flag for " .. command .. ": --" .. name) end
+      if kind == "bool" then
+        if has_eq then
+          if value ~= "true" and value ~= "false" then return usage_error("flag --" .. name .. " does not take a value") end
+          flags[name] = value == "true"
+        else flags[name] = true end
+        index = index + 1
+      else
+        if not has_eq then
+          value = argv[index + 1]
+          if value == nil then return usage_error("--" .. name .. " requires a value") end
+          index = index + 2
+        else index = index + 1 end
+        flags[name] = value
+      end
+    else
+      return usage_error("unexpected argument: " .. tostring(token))
     end
-    repository = found.value
+  end
+  return flags, nil, nil
+end
+local function resolve_context(flags)
+  local storage_root = flags["storage-root"] and absolute(flags["storage-root"]) or nil
+  local cwd = flags.repo and absolute(flags.repo) or vim.fn.getcwd()
+  local info
+  if storage_root == nil or flags.repo ~= nil then
+    local info_err
+    info, info_err = git.discover_sync(cwd)
+    if not info then
+      if flags.repo then return nil, "could not discover repository: " .. tostring(info_err) end
+      if storage_root == nil then return nil, "not inside a git repository" end
+    end
+  end
+  local root = storage_root
+  if not root then
+    local root_err
+    root, root_err = store.resolve_root({ repository = info })
+    if not root then return nil, root_err end
   end
   local session_id = flags.session
-  if session_id == nil then
-    if repository == nil then
-      return contracts.err("no_session", "provide --session or a repository")
-    end
-    local current = session.current({ repository = repository, storage_root = storage_root })
-    if not current.ok then
-      return contracts.err("selection_required", "no unambiguous active session", {
-        cause = current.error,
-      })
-    end
-    session_id = current.value.session.id
+  if not session_id then
+    if not info then return nil, "provide --session or --repo" end
+    local session = store.current_session(root, info.checkout_id)
+    if not session then return nil, "no active session for this checkout" end
+    session_id = session.id
   end
-  local root = store.resolve_root({ repository = repository, storage_root = storage_root })
-  if not root.ok then
-    return root
-  end
-  local loaded = store.read_session({ storage_root = root.value, session_id = session_id })
-  if not loaded.ok then
-    return loaded
-  end
-  return contracts.ok({
-    session = loaded.value,
-    root = root.value,
-    repository = repository,
-  })
-end
-
-local function actor_for(flags)
+  local session, read_err = store.read_session(root, session_id)
+  if not session then return nil, read_err end
   return {
-    name = flags.actor or "agent",
-    kind = flags["actor-kind"] or "agent",
-  }
+    session = session, root = root,
+    repo_root = session.source and session.source.root or (info and info.root),
+  }, nil
 end
-
-local function body_for(flags)
-  if flags["body-file"] then
-    local bytes, read_error = fs.read_bytes(flags["body-file"])
-    if bytes == nil then
-      return nil, "could not read --body-file: " .. tostring(read_error)
+local function body_for(flags, optional)
+  local has_body, has_file = flags.body ~= nil, flags["body-file"] ~= nil
+  if has_body and has_file then return nil, "provide only one of --body or --body-file" end
+  if has_body then return flags.body end
+  if has_file then
+    if flags["body-file"] == "-" then
+      local data = io.stdin:read("*a")
+      if data == nil then return nil, "could not read stdin" end
+      return data
     end
+    local bytes, err = store.read_bytes(absolute(flags["body-file"]))
+    if not bytes then return nil, "could not read --body-file: " .. tostring(err) end
     return bytes
   end
-  local stdin = io.stdin:read("*a")
-  if stdin == nil or stdin == "" then
-    return nil, "provide --body-file or stdin"
-  end
-  return stdin
+  if optional then return "" end
+  return nil, "provide --body or --body-file"
 end
-
-local function request_for(context, flags, extra)
-  local value = {
-    session = context.session.id,
-    storage_root = context.root,
-    actor = actor_for(flags),
-    request_id = flags["request-id"] or ids.new("o"),
-  }
-  if flags["expected-generation"] then
-    value.expected_generation = tonumber(flags["expected-generation"])
-  end
-  for key, item in pairs(extra or {}) do
-    value[key] = item
-  end
-  return value
+local function actor_for(flags, default_kind)
+  local kind = flags["actor-kind"] or default_kind or "agent"
+  if kind ~= "human" and kind ~= "agent" then return nil, "--actor-kind must be human or agent", 2 end
+  local name = flags.actor or (kind == "human" and "reviewer" or "agent")
+  return { name = name, kind = kind }, nil, nil
 end
-
-local function add_anchor(context, flags)
-  if not flags.file then
-    return contracts.err("invalid_request", "add requires --file")
-  end
-  local root = context.session.source.root
-  if not root then
-    return contracts.err("invalid_request", "session has no local root")
-  end
-  local snapshot_result = snapshot.read_file(root .. "/" .. flags.file, {
-    source = "worktree",
-    path = flags.file,
-  })
-  if not snapshot_result.ok then
-    return snapshot_result
-  end
-  if flags["expected-file-hash"] ~= nil then
-    local expected = flags["expected-file-hash"]
-    if expected ~= snapshot_result.value.id and expected ~= snapshot_result.value.hash then
-      return contracts.err("source_modified", "expected file hash does not match saved file", {
-        expected = expected,
-        actual = snapshot_result.value.id,
-      })
-    end
-  end
-  local lines = snapshot.lines(snapshot_result.value.bytes)
-  local start_line = tonumber(flags["start-line"])
-  local end_line = tonumber(flags["end-line"]) or start_line
-  local scope = start_line == nil and "file" or (start_line == end_line and "line" or "range")
-  local selected = nil
-  if scope ~= "file" then
-    local range = contracts.range(start_line, end_line)
-    if not range.ok then
-      return range
-    end
-    selected = {}
-    for line = start_line, end_line do
-      selected[#selected + 1] = lines[line]
-    end
-  end
-  local before = {}
-  local after = {}
-  if scope ~= "file" then
-    for line = math.max(1, start_line - 2), start_line - 1 do
-      before[#before + 1] = lines[line]
-    end
-    for line = end_line + 1, math.min(#lines, end_line + 2) do
-      after[#after + 1] = lines[line]
-    end
-  end
-  return contracts.ok({
-    scope = scope,
-    side = "content",
-    original = {
-      revision_id = context.session.current_revision_id,
-      path = flags.file,
-      source = "worktree",
-      snapshot_id = snapshot_result.value.id,
-      start_line = scope == "file" and nil or start_line,
-      end_line = scope == "file" and nil or end_line,
-      selected_lines = selected,
-      context_before = before,
-      context_after = after,
-      availability = "saved",
-    },
-    current = {
-      revision_id = context.session.current_revision_id,
-      path = flags.file,
-      snapshot_id = snapshot_result.value.id,
-      state = "exact",
-      start_line = scope == "file" and nil or start_line,
-      end_line = scope == "file" and nil or end_line,
-      availability = "saved",
-    },
-  })
+local function positive_int(value, flag)
+  if value == nil then return nil, nil end
+  local number = tonumber(value)
+  if not number or number ~= math.floor(number) or number < 1 then return nil, "--" .. flag .. " must be a positive integer", 2 end
+  return number, nil, nil
 end
-
-local function hashes_from(flags)
-  local hashes = {}
-  for _, item in ipairs(flags.hash or {}) do
-    local path, hash = item:match("^(.+)=(.+)$")
-    if not path then
-      return nil, "hash must be path=hash"
-    end
-    hashes[path] = hash
-  end
-  return hashes
-end
-
 local COMMANDS = {}
-
-function COMMANDS.sessions(parsed)
-  local flags = parsed.flags
+function COMMANDS.sessions(argv)
+  local flags, err, code = parse("sessions", argv)
+  if not flags then return nil, err, code end
   local root = flags["storage-root"] and absolute(flags["storage-root"]) or nil
-  if root == nil and flags.repo then
-    local repository = discover(flags)
-    if not repository.ok then
-      return repository
-    end
-    root = store.resolve_root({ repository = repository.value }).value
+  if not root then
+    local cwd = flags.repo and absolute(flags.repo) or vim.fn.getcwd()
+    local info, info_err = git.discover_sync(cwd)
+    if not info then return nil, "could not discover repository: " .. tostring(info_err) end
+    root, err = store.resolve_root({ repository = info })
+    if not root then return nil, err end
   end
-  if root == nil then
-    local repository = discover(flags)
-    if not repository.ok then
-      return repository
-    end
-    root = store.resolve_root({ repository = repository.value }).value
-  end
-  return session.list({ storage_root = root })
+  local summaries, list_err = store.list_sessions(root)
+  if not summaries then return nil, list_err end
+  return { sessions = summaries, count = #summaries, value = summaries }, nil, nil
 end
-
-function COMMANDS.list(parsed)
-  local context = resolve_context(parsed)
-  if not context.ok then
-    return context
-  end
-  local flags = parsed.flags
-  return api.entries({
-    session = context.value.session.id,
-    storage_root = context.value.root,
-    resolution = flags.resolution or (flags["include-resolved"] and "all") or "open",
-    include_deleted = flags["include-deleted"] == true,
-    path = flags.path,
+function COMMANDS.list(argv)
+  local flags, err, code = parse("list", argv)
+  if not flags then return nil, err, code end
+  local ctx, ctx_err = resolve_context(flags)
+  if not ctx then return nil, ctx_err end
+  local list = threads.list(ctx.session, {
+    resolution = flags.all and "all" or "open", path = flags.path, type = flags.type,
   })
+  return { session_id = ctx.session.id, threads = list, count = #list,
+    value = { session_id = ctx.session.id, threads = list, count = #list } }, nil, nil
 end
-
-function COMMANDS.show(parsed)
-  local context = resolve_context(parsed)
-  if not context.ok then
-    return context
-  end
-  if not parsed.flags.id then
-    return contracts.err("invalid_request", "show requires --id")
-  end
-  return api.thread({
-    session = context.value.session.id,
-    storage_root = context.value.root,
-    id = parsed.flags.id,
+function COMMANDS.show(argv)
+  local flags, err, code = parse("show", argv)
+  if not flags then return nil, err, code end
+  if not flags.id then return usage_error("show requires --id") end
+  local ctx, ctx_err = resolve_context(flags)
+  if not ctx then return nil, ctx_err end
+  local thread = threads.find(ctx.session, flags.id)
+  if not thread then return nil, "thread not found: " .. flags.id end
+  return { thread = thread, value = thread }, nil, nil
+end
+function COMMANDS.add(argv)
+  local flags, err, code = parse("add", argv)
+  if not flags then return nil, err, code end
+  if not flags.path then return usage_error("add requires --path") end
+  local ctx, ctx_err = resolve_context(flags)
+  if not ctx then return nil, ctx_err end
+  local body, body_err = body_for(flags, false)
+  if not body then return nil, body_err end
+  local actor, actor_err, actor_code = actor_for(flags)
+  if not actor then return nil, actor_err, actor_code end
+  local start_line, start_err, start_code = positive_int(flags["start-line"], "start-line")
+  if start_err then return nil, start_err, start_code end
+  local end_line, end_err, end_code = positive_int(flags["end-line"], "end-line")
+  if end_err then return nil, end_err, end_code end
+  local repo_root = ctx.repo_root
+  if not repo_root then return nil, "session has no repository root" end
+  if not flags.file and not start_line then return usage_error("add requires --file or --start-line") end
+  local anchor_obj, _, cap_err = anchor.capture_file(repo_root, flags.path, {
+    file = flags.file == true, start_line = start_line, end_line = end_line or start_line,
+    context_lines = 3, store_root = ctx.root,
   })
-end
-
-function COMMANDS.add(parsed)
-  local context = resolve_context(parsed)
-  if not context.ok then
-    return context
-  end
-  local body, body_error = body_for(parsed.flags)
-  if not body then
-    return contracts.err("invalid_request", body_error)
-  end
-  local anchor = add_anchor(context.value, parsed.flags)
-  if not anchor.ok then
-    return anchor
-  end
-  return run_async(function(spec, done)
-    return api.add_thread(spec, done)
-  end, request_for(context.value, parsed.flags, {
-    anchor = anchor.value,
-    body = body,
-    type = parsed.flags.type or "issue",
-  }))
-end
-
-function COMMANDS.reply(parsed)
-  local context = resolve_context(parsed)
-  if not context.ok then
-    return context
-  end
-  if not parsed.flags.id then
-    return contracts.err("invalid_request", "reply requires --id")
-  end
-  local body, body_error = body_for(parsed.flags)
-  if not body then
-    return contracts.err("invalid_request", body_error)
-  end
-  return run_async(function(spec, done)
-    return api.reply(spec, done)
-  end, request_for(context.value, parsed.flags, {
-    thread_id = parsed.flags.id,
-    body = body,
-  }))
-end
-
-function COMMANDS.report(parsed)
-  local context = resolve_context(parsed)
-  if not context.ok then
-    return context
-  end
-  if not parsed.flags.id then
-    return contracts.err("invalid_request", "report requires --id")
-  end
-  local body, body_error = body_for(parsed.flags)
-  if not body then
-    return contracts.err("invalid_request", body_error)
-  end
-  local hashes, hash_error = hashes_from(parsed.flags)
-  if not hashes then
-    return contracts.err("invalid_request", hash_error)
-  end
-  return run_async(function(spec, done)
-    return api.report(spec, done)
-  end, request_for(context.value, parsed.flags, {
-    thread_id = parsed.flags.id,
-    state = parsed.flags.state or "addressed",
-    inspected_revision_id = parsed.flags.revision or context.value.session.current_revision_id,
-    resulting_hashes = hashes,
-    body = body,
-  }))
-end
-
-function COMMANDS.health(parsed)
-  local repository = nil
-  if parsed.flags.repo ~= nil or parsed.flags["storage-root"] == nil then
-    local discovered = discover(parsed.flags)
-    if discovered.ok then
-      repository = discovered.value
-    end
-  end
-  return require("review.health").report({
-    repository = repository,
-    storage_root = parsed.flags["storage-root"],
-  })
-end
-
-function COMMANDS.migrate(parsed)
-  if parsed.flags.session == nil then
-    return contracts.err("invalid_request", "migrate requires --session")
-  end
-  local repository = nil
-  if parsed.flags.repo ~= nil or parsed.flags["storage-root"] == nil then
-    local discovered = discover(parsed.flags)
-    if not discovered.ok then
-      return discovered
-    end
-    repository = discovered.value
-  end
-  return run_async(function(spec, done)
-    return store.migrate_session(spec, done)
-  end, {
-    repository = repository,
-    storage_root = parsed.flags["storage-root"],
-    session_id = parsed.flags.session,
-  }, 30000)
-end
-
-function COMMANDS.export(parsed)
-  local context = resolve_context(parsed)
-  if not context.ok then
-    return context
-  end
-  if parsed.flags.bundle then
-    return require("review.export.bundle").write({
-      session = context.value.session.id,
-      storage_root = context.value.root,
-      repository = context.value.repository,
-      out = parsed.flags.out,
+  if not anchor_obj then return nil, cap_err end
+  local saved, result, update_err = store.update_session(ctx.root, ctx.session.id, function(doc)
+    local thread, comment = threads.add(doc, {
+      anchor = anchor_obj, body = body, type = flags.type or "issue", actor = actor,
     })
-  end
-  return api.export({
-    session = context.value.session.id,
-    storage_root = context.value.root,
-    resolution = parsed.flags.resolution or (parsed.flags["include-resolved"] and "all") or "open",
-    include_deleted = parsed.flags["include-deleted"] == true,
-    path = parsed.flags.path,
-  })
+    if not thread then return nil, comment end
+    return { thread = thread, comment = comment }
+  end)
+  if not saved then return nil, update_err end
+  return { thread = result.thread, comment = result.comment,
+    value = { thread = result.thread, comment = result.comment } }, nil, nil
 end
-
-function COMMANDS.restore(parsed)
-  local path = parsed.positionals[2]
-  if path == nil then
-    return contracts.err("invalid_request", "restore requires a bundle path")
-  end
-  local repository = nil
-  if parsed.flags.repo ~= nil or parsed.flags["storage-root"] == nil then
-    local discovered = discover(parsed.flags)
-    if not discovered.ok then
-      return discovered
-    end
-    repository = discovered.value
-  end
-  return run_async(function(spec, done)
-    return require("review.export.bundle").restore(spec, done)
-  end, {
-    path = path,
-    repository = repository,
-    storage_root = parsed.flags["storage-root"],
-    session_id = parsed.flags.session,
-    merge = parsed.flags.merge == true,
-  }, 30000)
+function COMMANDS.reply(argv)
+  local flags, err, code = parse("reply", argv)
+  if not flags then return nil, err, code end
+  if not flags.id then return usage_error("reply requires --id") end
+  local ctx, ctx_err = resolve_context(flags)
+  if not ctx then return nil, ctx_err end
+  local body, body_err = body_for(flags, false)
+  if not body then return nil, body_err end
+  local actor, actor_err, actor_code = actor_for(flags)
+  if not actor then return nil, actor_err, actor_code end
+  local saved, result, update_err = store.update_session(ctx.root, ctx.session.id, function(doc)
+    local comment, reply_err = threads.reply(doc, flags.id, { body = body, actor = actor })
+    if not comment then return nil, reply_err end
+    return { comment = comment, thread = threads.find(doc, flags.id) }
+  end)
+  if not saved then return nil, update_err end
+  return { comment = result.comment, thread = result.thread, value = result.comment }, nil, nil
 end
-
-local function emit(value, flags)
-  if flags.md and value.markdown then
-    io.stdout:write(value.markdown)
-    if value.markdown:sub(-1) ~= "\n" then
-      io.stdout:write("\n")
-    end
-  else
-    io.stdout:write(vim.json.encode(value))
-    io.stdout:write("\n")
+function COMMANDS.report(argv)
+  local flags, err, code = parse("report", argv)
+  if not flags then return nil, err, code end
+  if not flags.id then return usage_error("report requires --id") end
+  if not flags.state then return usage_error("report requires --state") end
+  if flags.state ~= "addressed" and flags.state ~= "needs_clarification" and flags.state ~= "declined" then
+    return usage_error("report --state must be addressed, needs_clarification, or declined")
   end
+  local ctx, ctx_err = resolve_context(flags)
+  if not ctx then return nil, ctx_err end
+  local body, body_err = body_for(flags, true)
+  if not body then return nil, body_err end
+  local actor, actor_err, actor_code = actor_for(flags, "agent")
+  if not actor then return nil, actor_err, actor_code end
+  local saved, result, update_err = store.update_session(ctx.root, ctx.session.id, function(doc)
+    local report, report_err = threads.add_report(doc, flags.id, {
+      state = flags.state, body = body, actor = actor, revision = doc.revision,
+    })
+    if not report then return nil, report_err end
+    return { report = report, thread = threads.find(doc, flags.id) }
+  end)
+  if not saved then return nil, update_err end
+  return { report = result.report, thread = result.thread, value = result.report }, nil, nil
 end
-
+function COMMANDS.export(argv)
+  local flags, err, code = parse("export", argv)
+  if not flags then return nil, err, code end
+  if flags.json and flags.md then return usage_error("provide only one of --json or --md") end
+  local ctx, ctx_err = resolve_context(flags)
+  if not ctx then return nil, ctx_err end
+  local format = flags.md and "md" or "json"
+  local opts = { resolution = flags.all and "all" or "open", path = flags.path, out = flags.out, format = format }
+  local result, export_err = export.run(ctx.session, opts)
+  if not result then return nil, export_err end
+  if flags.out then
+    local value = { out = flags.out, format = format, count = result.envelope.count }
+    return { out = value.out, format = value.format, count = value.count, value = value }, nil, nil
+  end
+  return { __raw = format == "md" and result.markdown or result.json }, nil, nil
+end
+local function write_json(stream, value) stream:write(vim.json.encode(value) .. "\n"); stream:flush() end
 function M.main(argv)
-  local parsed, parse_error = parse(argv or {})
-  if not parsed then
-    io.stderr:write(vim.json.encode({ ok = false, error = { code = "invalid_request", message = parse_error } }) .. "\n")
-    return 2
-  end
-  local command = parsed.positionals[1]
-  if command == nil then
-    io.stderr:write(vim.json.encode({ ok = false, error = { code = "invalid_request", message = "missing command" } }) .. "\n")
+  argv = argv or {}
+  local command = argv[1]
+  if command == nil or command == "-h" or command == "--help" then
+    write_json(io.stderr, { ok = false, error = "usage: review-notes <sessions|list|show|add|reply|report|export> [flags]" })
     return 2
   end
   local handler = COMMANDS[command]
-  if handler == nil then
-    io.stderr:write(vim.json.encode({ ok = false, error = { code = "invalid_request", message = "unknown command " .. command } }) .. "\n")
-    return 2
+  if not handler then write_json(io.stderr, { ok = false, error = "unknown command: " .. tostring(command) }); return 2 end
+  local result, err, code = handler(argv)
+  if err then write_json(io.stderr, { ok = false, error = tostring(err) }); return code or 1 end
+  if result.__raw then
+    io.stdout:write(result.__raw)
+    if result.__raw:sub(-1) ~= "\n" then io.stdout:write("\n") end
+    io.stdout:flush()
+    return 0
   end
-  local result = handler(parsed)
-  if not result.ok then
-    io.stderr:write(vim.json.encode({ ok = false, error = result.error }) .. "\n")
-    return 1
-  end
-  if command == "export" then
-    if parsed.flags.bundle then
-      io.stdout:write(vim.json.encode({ ok = true, value = result.value }))
-      io.stdout:write("\n")
-    elseif parsed.flags.md then
-      io.stdout:write(result.value.markdown)
-      if result.value.markdown:sub(-1) ~= "\n" then
-        io.stdout:write("\n")
-      end
-    else
-      io.stdout:write(result.value.json)
-      io.stdout:write("\n")
-    end
-  elseif command == "sessions" or command == "list" or command == "show" then
-    io.stdout:write(vim.json.encode(result.value))
-    io.stdout:write("\n")
-  else
-    io.stdout:write(vim.json.encode({ ok = true, value = result.value }))
-    io.stdout:write("\n")
-  end
+  result.ok = true
+  write_json(io.stdout, result)
   return 0
 end
-
-local this = debug.getinfo(1, "S").source:sub(2)
-if _G.arg
-  and _G.arg[0]
-  and vim.fn.fnamemodify(_G.arg[0], ":p") == vim.fn.fnamemodify(this, ":p")
-then
-  local code = M.main(_G.arg)
+M.COMMANDS = COMMANDS
+if _G.arg and _G.arg[0] == this_file then
   io.stdout:flush()
   io.stderr:flush()
-  os.exit(code)
+  os.exit(M.main(_G.arg or {}))
 end
-
 return M

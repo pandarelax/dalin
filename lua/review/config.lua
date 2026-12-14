@@ -1,117 +1,78 @@
--- Validated, immutable-per-setup configuration for efiew.nvim.
-
-local contracts = require("review.contracts")
+-- Defaults and lightweight validation for efiew.nvim configuration.
 
 local M = {}
+local PREVIEW = { off = true, virtual_text = true, virtual_lines = true }
+local PICKERS = { native = true, snacks = true }
+local KINDS = { human = true, agent = true }
+local TOP = { storage = true, ui = true, actor = true, context_lines = true, max_render_lines = true }
 
-local PREVIEW_MODES = { off = true, virtual_text = true, virtual_lines = true }
-local PICKER_ADAPTERS = { native = true, snacks = true }
-
-local defaults = {
-  storage = {
-    root = nil,
-  },
-  ui = {
-    signs = true,
-    preview = "virtual_lines",
-    picker = "native",
-  },
-  actor = {
-    name = "reviewer",
-    kind = "human",
-  },
-  limits = {
-    threads = 10000,
-    files = 10000,
-    snapshot_bytes = 10 * 1024 * 1024,
-    diff_bytes = 20 * 1024 * 1024,
-    render_lines = 20000,
-  },
-}
-
-local function copy(value)
-  return vim.deepcopy(value)
+local function defaults()
+  return {
+    storage = { root = nil },
+    ui = { signs = true, preview = "virtual_lines", picker = "native" },
+    actor = { name = "reviewer", kind = "human" },
+    context_lines = 3,
+    max_render_lines = 20000,
+  }
 end
 
-local function invalid(message, details)
-  return contracts.err(contracts.ERROR_CODES.invalid_config, message, details)
-end
-
-local function validate(candidate)
-  if type(candidate.storage) ~= "table" then
-    return invalid("storage must be a table")
-  end
-  if candidate.storage.root ~= nil and type(candidate.storage.root) ~= "string" then
-    return invalid("storage.root must be a string or nil")
-  end
-  if candidate.storage.root == "" then
-    return invalid("storage.root must not be empty")
-  end
-
-  if type(candidate.ui) ~= "table" then
-    return invalid("ui must be a table")
-  end
-  if type(candidate.ui.signs) ~= "boolean" then
-    return invalid("ui.signs must be a boolean")
-  end
-  if not PREVIEW_MODES[candidate.ui.preview] then
-    return invalid("ui.preview must be 'off', 'virtual_text', or 'virtual_lines'", {
-      preview = candidate.ui.preview,
-    })
-  end
-  if not PICKER_ADAPTERS[candidate.ui.picker] then
-    return invalid("ui.picker must be 'native' or 'snacks'", { picker = candidate.ui.picker })
-  end
-
-  local actor = contracts.actor(candidate.actor)
-  if not actor.ok then
-    return invalid(actor.error.message, actor.error.details)
-  end
-
-  if type(candidate.limits) ~= "table" then
-    return invalid("limits must be a table")
-  end
-  local limits = {}
-  for _, key in ipairs({ "threads", "files", "snapshot_bytes", "diff_bytes", "render_lines" }) do
-    local value = candidate.limits[key]
-    if type(value) ~= "number" or value ~= math.floor(value) or value < 1 then
-      return invalid("limits." .. key .. " must be a positive integer", { key = key })
+local function unknown(tbl, allowed, prefix)
+  for key in pairs(tbl) do
+    if not allowed[key] then
+      return ((prefix and prefix .. "." or "") .. tostring(key) .. " is not a supported option")
     end
-    limits[key] = value
   end
-
-  return contracts.ok({
-    storage = { root = candidate.storage.root },
-    ui = { signs = candidate.ui.signs, preview = candidate.ui.preview, picker = candidate.ui.picker },
-    actor = actor.value,
-    limits = limits,
-  })
 end
 
-function M.defaults()
-  return copy(defaults)
+local function validate(c)
+  if type(c.storage) ~= "table" then return nil, "storage must be a table" end
+  if c.storage.root ~= nil then
+    if type(c.storage.root) ~= "string" or c.storage.root == "" then
+      return nil, "storage.root must be a non-empty string or nil"
+    end
+    if c.storage.root:sub(1, 1) ~= "/" then return nil, "storage.root must be an absolute path" end
+  end
+  local err = unknown(c.storage, { root = true }, "storage")
+  if err then return nil, err end
+  if type(c.ui) ~= "table" then return nil, "ui must be a table" end
+  if type(c.ui.signs) ~= "boolean" then return nil, "ui.signs must be a boolean" end
+  if not PREVIEW[c.ui.preview] then return nil, "ui.preview must be 'off', 'virtual_text', or 'virtual_lines'" end
+  if not PICKERS[c.ui.picker] then return nil, "ui.picker must be 'native' or 'snacks'" end
+  err = unknown(c.ui, { signs = true, preview = true, picker = true }, "ui")
+  if err then return nil, err end
+  if type(c.actor) ~= "table" then return nil, "actor must be a table" end
+  if type(c.actor.name) ~= "string" or c.actor.name == "" then return nil, "actor.name must be a non-empty string" end
+  if not KINDS[c.actor.kind] then return nil, "actor.kind must be 'human' or 'agent'" end
+  err = unknown(c.actor, { name = true, kind = true }, "actor")
+  if err then return nil, err end
+  for _, key in ipairs({ "context_lines", "max_render_lines" }) do
+    local v = c[key]
+    if type(v) ~= "number" or v ~= math.floor(v) or v < 1 then return nil, key .. " must be a positive integer" end
+  end
+  return c, nil
 end
 
--- Merge the caller's options over the current configuration (or defaults) and
--- return a validated, normalized copy. The previous configuration is never
--- mutated, so a failed setup leaves the last valid state intact.
-function M.resolve(opts, current)
-  if opts ~= nil and type(opts) ~= "table" then
-    return invalid("setup options must be a table or nil")
-  end
+function M.defaults() return vim.deepcopy(defaults()) end
 
-  local candidate = copy(current or defaults)
-  if opts ~= nil then
-    for key, value in pairs(opts) do
-      if type(value) == "table" and type(candidate[key]) == "table" then
-        candidate[key] = vim.tbl_deep_extend("force", candidate[key], value)
+-- Merge `opts` over `base` (or defaults) and validate. Returns config, err.
+function M.resolve(opts, base)
+  if opts ~= nil and type(opts) ~= "table" then return nil, "setup options must be a table or nil" end
+  if base ~= nil and type(base) ~= "table" then return nil, "base config must be a table or nil" end
+  local err = opts and unknown(opts, TOP)
+  if err then return nil, err end
+  local cfg = defaults()
+  local function merge(value)
+    for key, val in pairs(value) do
+      if type(val) == "table" and type(cfg[key]) == "table" then
+        for k, v in pairs(val) do cfg[key][k] = vim.deepcopy(v) end
       else
-        candidate[key] = value
+        cfg[key] = vim.deepcopy(val)
       end
     end
   end
-
-  return validate(candidate)
+  if base then merge(base) end
+  if opts then merge(opts) end
+  return validate(cfg)
 end
 
 return M

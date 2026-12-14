@@ -1,168 +1,137 @@
--- Versioned feedback export envelope shared by editor and CLI.
+-- Feedback export: structured JSON (efiew.feedback/2) and agent-friendly Markdown.
 
-local api = require("review.api")
-local contracts = require("review.contracts")
-local json = require("review.export.json")
-local markdown = require("review.export.markdown")
 local store = require("review.store")
-
+local threads = require("review.threads")
 local M = {}
 
-M.SCHEMA = "efiew.feedback/1"
+M.SCHEMA = "efiew.feedback/2"
 
-local function with_empty_object(value)
-  if type(value) ~= "table" then
-    return value
-  end
-  if next(value) ~= nil then
-    return value
-  end
-  return vim.empty_dict()
-end
-
-function M.build(request)
-  request = request or {}
-  local root = store.resolve_root(request)
-  if not root.ok then
-    return root
-  end
-  local loaded = store.read_session({
-    storage_root = root.value,
-    session_id = request.session or request.session_id,
-  })
-  if not loaded.ok then
-    return loaded
-  end
-  local document = loaded.value
-
-  local filters = {
-    resolution = request.resolution or (request.include_resolved and "all") or "open",
-    disposition = request.disposition,
-    anchor_state = request.anchor_state,
-    path = request.path,
-    type = request.type,
-    scope = request.scope,
-    include_deleted = request.include_deleted == true,
-  }
-  local entries_result = api.entries({
-    session = document.id,
-    storage_root = root.value,
-    resolution = filters.resolution,
-    disposition = filters.disposition,
-    anchor_state = filters.anchor_state,
-    path = filters.path,
-    type = filters.type,
-    scope = filters.scope,
-    include_deleted = filters.include_deleted,
-  })
-  if not entries_result.ok then
-    return entries_result
-  end
-  local threads = entries_result.value.entries
-  if request.ids ~= nil then
-    local wanted = {}
-    for _, id in ipairs(request.ids) do
-      wanted[id] = true
-    end
-    local filtered = {}
-    for _, entry in ipairs(threads) do
-      if wanted[entry.id] then
-        filtered[#filtered + 1] = entry
-      end
-    end
-    threads = filtered
-  end
-
-  local reviewed = {}
-  local seen_paths = {}
-  for _, entry in ipairs(threads) do
-    if entry.path and not seen_paths[entry.path] then
-      seen_paths[entry.path] = true
-      local result = api.reviewed({
-        session = document.id,
-        storage_root = root.value,
-        path = entry.path,
-      })
-      if result.ok then
-        reviewed[entry.path] = result.value
-      end
-    end
-  end
-
-  local revision = nil
-  for _, candidate in ipairs(document.revisions) do
-    if candidate.id == document.current_revision_id then
-      revision = candidate
-      break
-    end
-  end
-
-  return contracts.ok({
+function M.build(session, opts)
+  local list = threads.list(session, opts or {})
+  return {
     schema = M.SCHEMA,
     session = {
-      id = document.id,
-      name = document.name,
-      generation = document.generation,
-      current_revision_id = document.current_revision_id,
-      source = document.source,
-      comparison = document.comparison,
+      id = session.id,
+      name = session.name,
+      revision = session.revision,
+      source = vim.deepcopy(session.source or {}),
     },
-    revision = revision,
-    filters = filters,
-    feedback_generation = document.generation,
-    threads = threads,
-    reviewed = with_empty_object(reviewed),
-    count = #threads,
-  })
+    count = #list,
+    threads = list,
+  }
 end
 
-local function format_from_path(path)
-  if type(path) == "string" and path:match("%.json$") then
-    return "json"
-  elseif type(path) == "string" and path:match("%.md$") then
-    return "markdown"
-  end
-  return nil
+function M.to_json(envelope)
+  return vim.json.encode(envelope)
 end
 
-function M.run(request)
-  request = request or {}
-  local built = M.build(request)
-  if not built.ok then
-    return built
-  end
-  local envelope = built.value
-  local json_text = json.encode(envelope)
-  local markdown_text = markdown.render(envelope)
-  local written = nil
+local function author_name(actor)
+  if type(actor) == "table" then return actor.name or "unknown" end
+  if type(actor) == "string" and actor ~= "" then return actor end
+  return "unknown"
+end
 
-  if request.out ~= nil then
-    local format = request.format or format_from_path(request.out)
-    if format == "json" then
-      local result = json.write(request.out, envelope)
-      if not result.ok then
-        return result
+local function thread_location(thread)
+  local anchor = thread.anchor or {}
+  local original = anchor.original or {}
+  local current = anchor.current or {}
+  local path = current.path or original.path or "?"
+  if anchor.scope == "file" then return path end
+  local start_line = original.start_line
+  local end_line = original.end_line or start_line
+  if current.start_line and (current.state == "exact" or current.state == "mapped") then
+    start_line, end_line = current.start_line, current.end_line or current.start_line
+  end
+  if type(start_line) ~= "number" then return path end
+  return ("%s:%d-%d"):format(path, start_line, end_line or start_line)
+end
+
+local function suggestion_block(suggestion)
+  local lines = { "```diff" }
+  for _, line in ipairs(suggestion.original_lines or {}) do
+    lines[#lines + 1] = "- " .. line
+  end
+  for _, line in ipairs(suggestion.replacement_lines or {}) do
+    lines[#lines + 1] = "+ " .. line
+  end
+  lines[#lines + 1] = "```"
+  return lines
+end
+
+function M.to_markdown(envelope)
+  local lines = {}
+  local session = envelope.session or {}
+  local source = session.source or {}
+  local source_text = source.branch or "unknown"
+  if source.kind == "pr" and type(source.pr) == "table" then
+    source_text = ("PR #%s (%s/%s)"):format(source.pr.number, source.pr.owner, source.pr.repo)
+  end
+  lines[#lines + 1] = ("# Review feedback: %s"):format(session.name or session.id or "review")
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = ("- source: %s"):format(source_text)
+  lines[#lines + 1] = ("- threads: %d"):format(envelope.count or 0)
+  for _, thread in ipairs(envelope.threads or {}) do
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = ("### [%s] %s (%s) [id: %s]"):format(
+      thread.type or "issue", thread_location(thread), thread.resolution or "open", thread.id
+    )
+    local selected = (thread.anchor and thread.anchor.original and thread.anchor.original.selected_lines) or {}
+    if #selected > 0 then
+      for _, line in ipairs(selected) do
+        lines[#lines + 1] = "> " .. line
       end
-      written = result.value
-    elseif format == "markdown" then
-      local result = markdown.write(request.out, envelope)
-      if not result.ok then
-        return result
+    end
+    for _, comment in ipairs(thread.comments or {}) do
+      lines[#lines + 1] = ""
+      local edited = comment.edited_at and " [edited]" or ""
+      lines[#lines + 1] = ("**%s**%s"):format(author_name(comment.author), edited)
+      if type(comment.body) == "string" and comment.body ~= "" then
+        for body_line in (comment.body .. "\n"):gmatch("(.-)\n") do
+          lines[#lines + 1] = body_line
+        end
       end
-      written = result.value
-    else
-      return contracts.err("invalid_request", "explicit --out requires json or markdown format", {
-        out = request.out,
-      })
+      if comment.suggestion then
+        for _, block_line in ipairs(suggestion_block(comment.suggestion)) do
+          lines[#lines + 1] = block_line
+        end
+      end
+    end
+    local report = threads.latest_report(thread)
+    if report then
+      lines[#lines + 1] = ""
+      lines[#lines + 1] = ("**Report: %s** (%s)"):format(report.state, author_name(report.actor))
+      if type(report.body) == "string" and report.body ~= "" then
+        for body_line in (report.body .. "\n"):gmatch("(.-)\n") do
+          lines[#lines + 1] = body_line
+        end
+      end
     end
   end
+  return table.concat(lines, "\n") .. "\n"
+end
 
-  return contracts.ok({
-    envelope = envelope,
-    json = json_text,
-    markdown = markdown_text,
-    out = written,
-  })
+local function infer_format(out, format)
+  if format == "json" then return "json" end
+  if format == "md" or format == "markdown" then return "markdown" end
+  local lower = tostring(out):lower()
+  if lower:match("%.json$") then return "json" end
+  if lower:match("%.md$") or lower:match("%.markdown$") then return "markdown" end
+  return "json"
+end
+
+function M.run(session, opts)
+  opts = opts or {}
+  local envelope = M.build(session, opts)
+  local json = M.to_json(envelope)
+  local markdown = M.to_markdown(envelope)
+  local out = opts.out
+  if out then
+    local format = infer_format(out, opts.format)
+    local content = format == "markdown" and markdown or json
+    local written, err = store.write_atomic(out, content)
+    if not written then return nil, err end
+  end
+  return { envelope = envelope, json = json, markdown = markdown, out = out }, nil
 end
 
 return M

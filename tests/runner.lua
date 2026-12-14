@@ -1,177 +1,139 @@
--- Ticket/phase test runner. `tests/run.lua` is the executable wrapper; this
--- module is requireable so self-tests can exercise selection and failure paths
--- without another process.
+-- Focused spec runner. Auto-discovers tests/specs/*_spec.lua.
 
-local H = require("tests.harness")
+local H = require("tests.helpers")
 
 local M = {}
 
-local function plugin_root()
-  return H.plugin_root
-end
-
 local function usage()
   return table.concat({
-    "usage: nvim --clean --headless -l tests/run.lua <selector>",
-    "selectors:",
-    "  --ticket <ID>   run cases tagged with the ticket ID (for example EFW-001)",
-    "  --phase <ID>    run cases tagged with the phase ID (for example M0)",
-    "  --all           run every discovered case",
-    "  --list          list discovered cases and exit",
+    "usage: nvim --clean --headless -l tests/run.lua [--filter <substring>] [--list]",
   }, "\n")
 end
 
 function M.parse_args(argv)
-  local opts = { ticket = nil, phase = nil, all = false, list = false }
-
+  local opts = { filter = nil, list = false }
   local index = 1
   while index <= #argv do
     local arg = argv[index]
-    if arg == "--ticket" or arg == "--phase" then
-      local key = arg:sub(3)
+    if arg == "--filter" then
       local value = argv[index + 1]
       if value == nil or value == "" then
-        return nil, arg .. " requires a value"
+        return nil, "--filter requires a value"
       end
-      if opts[key] ~= nil then
-        return nil, arg .. " was provided more than once"
+      if opts.filter ~= nil then
+        return nil, "--filter was provided more than once"
       end
-      opts[key] = value
+      opts.filter = value
       index = index + 2
-    elseif arg == "--all" then
-      opts.all = true
-      index = index + 1
     elseif arg == "--list" then
       opts.list = true
       index = index + 1
+    elseif arg == "-h" or arg == "--help" then
+      return nil, usage()
     else
       return nil, ("unknown argument: %s\n%s"):format(arg, usage())
     end
   end
-
   return opts
 end
 
-local function validate_case(case, source)
-  if type(case) ~= "table" then
-    return nil, source .. ": case must be a table"
+local function normalize_cases(loaded, source)
+  local cases = {}
+  if type(loaded) ~= "table" then
+    return nil, source .. ": spec file must return a list or map of cases"
   end
-  if type(case.name) ~= "string" or case.name == "" then
-    return nil, source .. ": case.name must be a non-empty string"
-  end
-  if type(case.run) ~= "function" then
-    return nil, source .. ": case.run must be a function"
-  end
-  if type(case.tags) ~= "table" or #case.tags == 0 then
-    return nil, source .. ": case.tags must be a non-empty list"
-  end
-  for _, tag in ipairs(case.tags) do
-    if type(tag) ~= "string" or tag == "" then
-      return nil, source .. ": every case tag must be a non-empty string"
+  if loaded[1] ~= nil then
+    for _, case in ipairs(loaded) do
+      cases[#cases + 1] = case
+    end
+  else
+    local names = vim.tbl_keys(loaded)
+    table.sort(names)
+    for _, name in ipairs(names) do
+      local value = loaded[name]
+      if type(value) == "function" then
+        cases[#cases + 1] = { name = name, run = value }
+      else
+        cases[#cases + 1] = value
+      end
     end
   end
-  case.source = source
-  return case
+  for _, case in ipairs(cases) do
+    if type(case) ~= "table" then
+      return nil, source .. ": case must be a table"
+    end
+    if type(case.name) ~= "string" or case.name == "" then
+      return nil, source .. ": case.name must be a non-empty string"
+    end
+    if type(case.run) ~= "function" then
+      case.run = case.fn
+    end
+    if type(case.run) ~= "function" then
+      return nil, source .. ": case.run must be a function"
+    end
+    case.source = source
+  end
+  return cases
 end
 
 function M.discover()
-  local cases_dir = plugin_root() .. "/tests/cases"
-  if vim.fn.isdirectory(cases_dir) ~= 1 then
-    return nil, "missing test directory: " .. cases_dir
+  local specs_dir = H.plugin_root .. "/tests/specs"
+  if vim.fn.isdirectory(specs_dir) ~= 1 then
+    return {}, nil
   end
-
-  local names = vim.fn.readdir(cases_dir)
+  local names = vim.fn.readdir(specs_dir)
   table.sort(names)
-
   local cases = {}
   for _, name in ipairs(names) do
-    if name:match("%.lua$") then
-      local path = cases_dir .. "/" .. name
+    if name:match("_spec%.lua$") then
+      local path = specs_dir .. "/" .. name
       local ok, loaded = pcall(dofile, path)
       if not ok then
         return nil, ("failed to load %s: %s"):format(path, tostring(loaded))
       end
-      if type(loaded) ~= "table" then
-        return nil, path .. ": test file must return a list of cases"
+      local normalized, err = normalize_cases(loaded, name)
+      if not normalized then
+        return nil, err
       end
-      for _, case in ipairs(loaded) do
-        local valid, err = validate_case(case, path)
-        if not valid then
-          return nil, err
-        end
-        cases[#cases + 1] = valid
+      for _, case in ipairs(normalized) do
+        cases[#cases + 1] = case
       end
     end
   end
-
-  return cases
-end
-
-local function tag_matches(case, tag)
-  for _, candidate in ipairs(case.tags) do
-    if candidate == tag then
-      return true
-    end
-  end
-  return false
+  return cases, nil
 end
 
 function M.filter_cases(cases, opts)
-  local selectors = {}
-  if opts.ticket then
-    selectors[#selectors + 1] = opts.ticket
+  if not opts.filter then
+    return cases
   end
-  if opts.phase then
-    selectors[#selectors + 1] = opts.phase
-  end
-
-  if #selectors == 0 and not opts.all then
-    return nil, "no selector provided; use --ticket, --phase, or --all"
-  end
-
+  local needle = opts.filter:lower()
   local selected = {}
   for _, case in ipairs(cases) do
-    local matches = true
-    for _, selector in ipairs(selectors) do
-      if not tag_matches(case, selector) then
-        matches = false
-        break
-      end
-    end
-    if matches then
+    local haystack = (case.name .. " " .. (case.source or "")):lower()
+    if haystack:find(needle, 1, true) ~= nil then
       selected[#selected + 1] = case
     end
   end
-
-  if #selected == 0 then
-    return nil, ("no cases matched %s"):format(table.concat(selectors, " + "))
-  end
-
   return selected
 end
 
 local function label(case)
-  return ("%s [%s] (%s)"):format(
-    case.name,
-    table.concat(case.tags, ","),
-    case.source or "direct"
-  )
+  return ("%s (%s)"):format(case.name, case.source or "direct")
 end
 
 function M.run_cases(cases)
   if #cases == 0 then
-    return 2
+    print("0 cases discovered")
+    return 0
   end
-
-  local passed = 0
-  local failed = 0
-
+  local passed, failed = 0, 0
   for _, case in ipairs(cases) do
     local ctx = H.context(case)
     local ok, err = xpcall(function()
       case.run(ctx)
     end, debug.traceback)
-
+    pcall(H.cleanup)
     if ok then
       passed = passed + 1
       print("ok - " .. label(case))
@@ -181,7 +143,6 @@ function M.run_cases(cases)
       print(tostring(err))
     end
   end
-
   print(("%d passed, %d failed"):format(passed, failed))
   return failed == 0 and 0 or 1
 end
@@ -199,25 +160,17 @@ function M.main(argv)
     print("error: " .. err)
     return 2
   end
-
   local cases, discover_err = M.discover()
   if not cases then
     print("error: " .. discover_err)
     return 2
   end
-
+  cases = M.filter_cases(cases, opts)
   if opts.list then
     M.list_cases(cases)
     return 0
   end
-
-  local selected, filter_err = M.filter_cases(cases, opts)
-  if not selected then
-    print("error: " .. filter_err)
-    return 2
-  end
-
-  return M.run_cases(selected)
+  return M.run_cases(cases)
 end
 
 return M

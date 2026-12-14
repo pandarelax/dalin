@@ -1,742 +1,296 @@
--- Asynchronous, offline Git adapter and comparison orchestration.
---
--- Every Git invocation uses an argument array, an explicit working directory,
--- a prompt-free environment, disabled external diff/textconv, and no network
--- entry point. Missing objects are reported rather than fetched.
-
-local contracts = require("review.contracts")
-local diff = require("review.diff")
-
+-- Lean Git adapter: repository discovery, diffs, remotes, and read-only fetches.
+local store = require("review.store")
 local M = {}
-
-local DEFAULT_TIMEOUT = 30000
-local CONTENT_SOURCES = { worktree = true, index = true, commit = true }
-
-local EMPTY_TREE = {
-  sha1 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-  sha256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
-}
-
-local BASE_ENV = {
-  GIT_OPTIONAL_LOCKS = "0",
-  GIT_TERMINAL_PROMPT = "0",
-  GIT_NO_LAZY_FETCH = "1",
-  GIT_PAGER = "cat",
-  LC_ALL = "C",
-}
-
-local function trim(value)
-  return vim.trim(value or "")
+local EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+local BASE = { "git", "-c", "core.quotepath=false" }
+local function trim(s) return ((s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function command(args) return vim.list_extend(vim.deepcopy(BASE), args) end
+local function sysopts(opts)
+  return { cwd = opts.cwd, text = opts.text ~= false, env = opts.env, timeout = opts.timeout }
 end
-
+local function normalize(result, err)
+  local out = { stdout = result and result.stdout or "", stderr = result and result.stderr or "", code = result and result.code or -1 }
+  if out.code ~= 0 and not err then err = trim(out.stderr) ~= "" and trim(out.stderr) or ("git exited with code " .. tostring(out.code)) end
+  return out, err
+end
+function M.exec(args, opts, callback)
+  local done = false
+  local proc = vim.system(command(args), sysopts(opts or {}), function(result)
+    local out, err = normalize(result)
+    vim.schedule(function() if not done then done = true; callback(out, err) end end)
+  end)
+  return { cancel = function() if proc and proc.kill then pcall(function() proc:kill(9) end) end end }
+end
+function M.exec_sync(args, opts)
+  local ok, result = pcall(vim.system, command(args), sysopts(opts or {}))
+  if not ok then return nil, tostring(result) end
+  return normalize(result:wait())
+end
 local function canonical(path)
-  if type(path) ~= "string" or path == "" then
-    return path
-  end
-  local resolved = vim.uv.fs_realpath(path)
-  if resolved then
-    return resolved
-  end
-  return vim.fn.fnamemodify(path, ":p")
+  if not path or path == "" then return path end
+  local r = vim.uv.fs_realpath(path) or vim.fn.fnamemodify(path, ":p")
+  return #r > 1 and r:gsub("/+$", "") or r
 end
-
-local function empty_tree_oid(repository)
-  return EMPTY_TREE[repository.object_format or "sha1"] or EMPTY_TREE.sha1
+local function discover_info(cwd, root, git_dir, common_raw, branch_res, head_res)
+  if not root or root == "" then return nil, "not inside a git repository" end
+  local abs_root, abs_git = canonical(root), canonical(git_dir)
+  local common = common_raw
+  if common ~= "" and common:sub(1, 1) ~= "/" then common = canonical((cwd or vim.fn.getcwd()) .. "/" .. common)
+  else common = canonical(common) end
+  local function first(res)
+    local v = res and res.code == 0 and trim(res.stdout) or ""
+    return v ~= "" and v or nil
+  end
+  local branch, head = first(branch_res), first(head_res)
+  return { root = abs_root, git_dir = abs_git, common_dir = common,
+    checkout_id = vim.fn.sha256(abs_git):sub(1, 16), branch = branch,
+    detached = branch == nil, head_oid = head, unborn = head == nil }, nil
 end
-
-local function error_details(spec, result)
-  return {
-    args = vim.deepcopy(spec.args),
-    cwd = spec.cwd,
-    code = result and result.code or nil,
-    signal = result and result.signal or nil,
-    stderr = trim(result and result.stderr or ""),
+function M.discover_sync(cwd)
+  cwd = cwd or vim.fn.getcwd()
+  local o = { cwd = cwd }
+  local root_res, root_err = M.exec_sync({ "rev-parse", "--show-toplevel" }, o)
+  if not root_res or root_res.code ~= 0 then return nil, root_err or "not a git repository" end
+  local git_res = M.exec_sync({ "rev-parse", "--absolute-git-dir" }, o)
+  if not git_res or git_res.code ~= 0 then return nil, "could not locate git dir" end
+  local common_res = M.exec_sync({ "rev-parse", "--git-common-dir" }, o)
+  if not common_res or common_res.code ~= 0 then return nil, "could not locate common dir" end
+  local branch_res = M.exec_sync({ "symbolic-ref", "--short", "HEAD" }, o) or { code = 1, stdout = "" }
+  local head_res = M.exec_sync({ "rev-parse", "--verify", "HEAD" }, o) or { code = 1, stdout = "" }
+  return discover_info(cwd, trim(root_res.stdout), trim(git_res.stdout), trim(common_res.stdout), branch_res, head_res)
+end
+function M.discover(cwd, callback)
+  cwd = cwd or vim.fn.getcwd()
+  local out, remaining, failed = {}, 5, nil
+  local function done(key, res, err, optional)
+    if res then out[key] = res end
+    if not optional and (err or not res or res.code ~= 0) and not failed then failed = err or "git command failed" end
+    remaining = remaining - 1
+    if remaining > 0 then return end
+    if failed then return callback(nil, failed) end
+    local branch, head = out.branch or { code = 1, stdout = "" }, out.head or { code = 1, stdout = "" }
+    callback(discover_info(cwd, trim(out.root.stdout), trim(out.git.stdout), trim(out.common.stdout), branch, head))
+  end
+  local o = { cwd = cwd }
+  local specs = {
+    { "root", { "rev-parse", "--show-toplevel" }, false },
+    { "git", { "rev-parse", "--absolute-git-dir" }, false },
+    { "common", { "rev-parse", "--git-common-dir" }, false },
+    { "branch", { "symbolic-ref", "--short", "HEAD" }, true },
+    { "head", { "rev-parse", "--verify", "HEAD" }, true },
   }
+  for _, spec in ipairs(specs) do
+    M.exec(spec[2], o, function(res, err) done(spec[1], res, err, spec[3]) end)
+  end
 end
-
-local function classify_failure(spec, result)
-  local stderr = result.stderr or ""
-  local lower = stderr:lower()
-  local details = error_details(spec, result)
-
-  if result.code == 124 then
-    return contracts.err("git_timeout", "git command timed out", details)
+local function parse_url(url)
+  local host, rest = url:match("^[^/@:]+@([^:/]+):(.+)$")
+  if not host then
+    local scheme, after = url:match("^(%a[%w+.-]*)://(.+)$")
+    if scheme then
+      local authority, path = after:match("^([^/]+)/?(.*)$")
+      host, rest = authority:gsub("^[^@]*@", ""):gsub(":%d+$", ""), path
+    end
   end
-
-  if lower:find("bad object", 1, true)
-    or lower:find("unable to read", 1, true)
-    or lower:find("object file", 1, true)
-    or lower:find("promisor", 1, true)
-    or lower:find("could not fetch", 1, true)
-    or (lower:find("missing", 1, true) and lower:find("object", 1, true))
-  then
-    return contracts.err(
-      "missing_object",
-      "Git object is unavailable offline; no fetch was attempted",
-      details
-    )
-  end
-
-  return contracts.err("git_failed", "git command failed", details)
+  if not host or not rest then return nil end
+  local path = rest:gsub("^/+", ""):gsub("%.git$", "")
+  local owner, repo = path:match("^([^/]+)/([^/]+)")
+  if not owner or not repo then return nil end
+  return host:lower(), owner, repo
 end
-
--- Run one Git command asynchronously. The completion callback fires exactly
--- once, including when cancel() is used. cancel() is idempotent.
-function M.exec(spec, callback)
-  if type(spec) ~= "table" or type(spec.args) ~= "table" then
-    error("git.exec: spec.args must be a list", 2)
-  end
-  if type(callback) ~= "function" then
-    error("git.exec: callback must be a function", 2)
-  end
-
-  local command = { "git" }
-  vim.list_extend(command, spec.args)
-
-  local env = vim.tbl_extend("force", {}, BASE_ENV, spec.env or {})
-  local options = {
-    cwd = spec.cwd,
-    env = env,
-    text = true,
-    timeout = spec.timeout or DEFAULT_TIMEOUT,
-  }
-
-  local completed = false
-  local cancelled = false
-  local process = nil
-  local handle = {}
-
-  local function finish(result)
-    if completed then
-      return
-    end
-    completed = true
-    callback(result)
-  end
-
-  local function deliver(fn)
-    if vim.in_fast_event() then
-      vim.schedule(fn)
-    else
-      fn()
-    end
-  end
-
-  local ok, spawned = pcall(vim.system, command, options, function(result)
-    if cancelled then
-      return
-    end
-    deliver(function()
-      if cancelled then
-        return
+function M.remotes(cwd, callback)
+  M.exec({ "remote", "-v" }, { cwd = cwd or vim.fn.getcwd() }, function(res, err)
+    if err then return callback(nil, err) end
+    local remotes = {}
+    for line in (res.stdout or ""):gmatch("[^\r\n]+") do
+      local name, url, kind = line:match("^(%S+)%s+(%S+)%s+%((%a+)%)")
+      if name and url and kind == "fetch" then
+        local hostname, owner, repo = parse_url(url)
+        remotes[name] = { name = name, url = url, hostname = hostname, owner = owner, repo = repo }
       end
-      if result.code ~= 0 then
-        finish(classify_failure(spec, result))
-        return
-      end
-      finish(contracts.ok({
-        code = result.code,
-        stdout = result.stdout or "",
-        stderr = result.stderr or "",
-      }))
-    end)
-  end)
-
-  if not ok then
-    finish(contracts.err("git_failed", "could not start git", {
-      args = vim.deepcopy(spec.args),
-      cwd = spec.cwd,
-      error = tostring(spawned),
-    }))
-  else
-    process = spawned
-  end
-
-  function handle.cancel()
-    if completed or cancelled then
-      return false
     end
-    cancelled = true
-    if process then
-      pcall(process.kill, process, 15)
-    end
-    finish(contracts.err("cancelled", "git command cancelled", {
-      args = vim.deepcopy(spec.args),
-      cwd = spec.cwd,
-    }))
-    return true
-  end
-
-  function handle.is_cancelled()
-    return cancelled
-  end
-
-  return handle
-end
-
--- Run a list of dynamic steps. Each step may provide command(state) -> spec
--- and handle(state, result) -> true | false | Result. A false verdict stops
--- with the current Git result; a Result stops with that result.
-local function pipeline(steps, initial, callback)
-  local state = initial or {}
-  local index = 1
-  local current = nil
-  local completed = false
-  local cancelled = false
-  local handle = {}
-
-  local function finish(result)
-    if completed then
-      return
-    end
-    completed = true
-    callback(result)
-  end
-
-  local function advance()
-    if completed or cancelled then
-      return
-    end
-    if index > #steps then
-      finish(contracts.ok(state))
-      return
-    end
-
-    local step = steps[index]
-    local spec = nil
-    if step.command then
-      spec = step.command(state)
-    end
-
-    if spec == nil then
-      index = index + 1
-      advance()
-      return
-    end
-
-    current = M.exec(spec, function(result)
-      if completed or cancelled then
-        return
-      end
-      local verdict = nil
-      if step.handle then
-        verdict = step.handle(state, result)
-      end
-      if verdict == false then
-        finish(result)
-        return
-      end
-      if type(verdict) == "table" and verdict.ok ~= nil then
-        finish(verdict)
-        return
-      end
-      index = index + 1
-      advance()
-    end)
-  end
-
-  function handle.cancel()
-    if completed or cancelled then
-      return false
-    end
-    cancelled = true
-    if current then
-      current.cancel()
-    end
-    finish(contracts.err("cancelled", "git operation cancelled"))
-    return true
-  end
-
-  function handle.is_cancelled()
-    return cancelled
-  end
-
-  advance()
-  return handle
-end
-
-local function build_repository(state)
-  local root = canonical(state.root)
-  local git_dir = canonical(state.git_dir)
-  local common_dir = canonical(state.common_dir)
-  return {
-    root = root,
-    git_dir = git_dir,
-    common_dir = common_dir,
-    cwd = canonical(state.cwd),
-    checkout_id = "co_" .. vim.fn.sha256(git_dir),
-    repository_id = "repo_" .. vim.fn.sha256(common_dir),
-    is_bare = state.bare == "true",
-    is_worktree = true,
-    object_format = state.object_format or "sha1",
-    context = {
-      head_oid = state.head_oid,
-      branch = state.branch,
-      detached = state.detached or false,
-      unborn = state.unborn or false,
-    },
-  }
-end
-
--- Resolve a repository descriptor from any directory inside a worktree.
-function M.discover(opts, callback)
-  if type(callback) ~= "function" then
-    error("git.discover: callback must be a function", 2)
-  end
-
-  local cwd = opts
-  if type(opts) == "table" then
-    cwd = opts.cwd
-  end
-  cwd = vim.fn.fnamemodify(cwd or vim.fn.getcwd(), ":p")
-
-  local steps = {
-    {
-      name = "inside",
-      command = function()
-        return { args = { "rev-parse", "--is-inside-work-tree" }, cwd = cwd }
-      end,
-      handle = function(_, result)
-        if not result.ok then
-          local stderr = result.error and result.error.details and result.error.details.stderr or ""
-          if stderr:lower():find("not a git repository", 1, true) then
-            return contracts.err("not_a_worktree", "not inside a Git worktree", { cwd = cwd })
-          end
-          return false
-        end
-        if trim(result.value.stdout) ~= "true" then
-          return contracts.err("not_a_worktree", "not inside a Git worktree", { cwd = cwd })
-        end
-        return true
-      end,
-    },
-    {
-      name = "layout",
-      command = function()
-        return {
-          args = {
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--absolute-git-dir",
-            "--git-common-dir",
-            "--is-bare-repository",
-            "--show-object-format",
-          },
-          cwd = cwd,
-        }
-      end,
-      handle = function(state, result)
-        if not result.ok then
-          return false
-        end
-        local lines = vim.split(trim(result.value.stdout), "\n", { trimempty = true })
-        if #lines < 5 then
-          return contracts.err("git_failed", "unexpected rev-parse layout output", {
-            stdout = result.value.stdout,
-          })
-        end
-        state.root = lines[1]
-        state.git_dir = lines[2]
-        state.common_dir = lines[3]
-        state.bare = lines[4]
-        state.object_format = lines[5]
-        return true
-      end,
-    },
-    {
-      name = "head",
-      command = function()
-        return { args = { "rev-parse", "--verify", "HEAD" }, cwd = cwd }
-      end,
-      handle = function(state, result)
-        if result.ok then
-          state.head_oid = trim(result.value.stdout)
-        else
-          state.unborn = true
-        end
-        return true
-      end,
-    },
-    {
-      name = "branch",
-      command = function()
-        return { args = { "symbolic-ref", "--quiet", "--short", "HEAD" }, cwd = cwd }
-      end,
-      handle = function(state, result)
-        if result.ok then
-          state.branch = trim(result.value.stdout)
-        else
-          state.detached = true
-        end
-        return true
-      end,
-    },
-  }
-
-  return pipeline(steps, { cwd = cwd }, function(result)
-    if not result.ok then
-      callback(result)
-      return
-    end
-    callback(contracts.ok(build_repository(result.value)))
+    callback(remotes, nil)
   end)
 end
-
-local function default_policy(request, content_source)
-  if content_source == "commit" then
-    return "direct"
-  end
-  if request.base == nil or request.base == "HEAD" then
-    return "direct"
-  end
-  return "merge-base"
-end
-
-local function is_default_base_failure(result)
-  if result.error and result.error.code == "missing_object" then
-    return false
-  end
-  local stderr = result.error and result.error.details and result.error.details.stderr or ""
-  local lower = stderr:lower()
-  return lower:find("needed a single revision", 1, true) ~= nil
-    or lower:find("unknown revision", 1, true) ~= nil
-    or lower:find("ambiguous argument", 1, true) ~= nil
-end
-
-local function diff_args(state, mode)
-  local args = { "diff", "--no-ext-diff", "--no-textconv", "--find-renames", "--ignore-submodules=none", "--no-relative" }
-  if mode == "raw" then
-    vim.list_extend(args, { "--raw", "-z", "--no-abbrev" })
-  else
-    vim.list_extend(args, { "--patch", "--no-color", "--unified=3" })
-  end
-  if state.content_source == "index" then
-    args[#args + 1] = "--cached"
-  end
-  if state.content_source == "commit" then
-    args[#args + 1] = state.base_oid
-    args[#args + 1] = state.head_oid
-  else
-    args[#args + 1] = state.base_oid
-  end
-  args[#args + 1] = "--"
-  return args
-end
-
-local function run_compare(repository, request, callback)
-  local content_source = request.content_source
-  local policy = request.policy or default_policy(request, content_source)
-  if policy ~= "direct" and policy ~= "merge-base" then
-    callback(contracts.err("invalid_request", "comparison policy must be 'direct' or 'merge-base'", {
-      policy = policy,
-    }))
-    return nil
-  end
-
-  local state = {
-    content_source = content_source,
-    policy = policy,
-    base_ref = request.base,
-  }
-  if content_source ~= "commit" and state.base_ref == nil then
-    state.base_ref = "HEAD"
-  end
-
-  local steps = {}
-
-  if content_source == "commit" then
-    if type(request.head) ~= "string" or request.head == "" then
-      callback(contracts.err("invalid_request", "commit comparison requires a head revision", {
-        content_source = content_source,
-      }))
-      return nil
-    end
-
-    steps[#steps + 1] = {
-      name = "head",
-      command = function()
-        return {
-          args = {
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            request.head .. "^{commit}",
-          },
-          cwd = repository.root,
-        }
-      end,
-      handle = function(current, result)
-        if not result.ok then
-          return false
-        end
-        current.head_oid = trim(result.value.stdout)
-        return true
-      end,
-    }
-
-    if request.base then
-      steps[#steps + 1] = {
-        name = "base",
-        command = function()
-          return {
-            args = {
-              "rev-parse",
-              "--verify",
-              "--end-of-options",
-              request.base .. "^{commit}",
-            },
-            cwd = repository.root,
-          }
-        end,
-        handle = function(current, result)
-          if not result.ok then
-            return false
-          end
-          current.base_oid = trim(result.value.stdout)
-          return true
-        end,
-      }
-    else
-      steps[#steps + 1] = {
-        name = "base",
-        command = function(current)
-          return {
-            args = { "rev-parse", "--verify", "--end-of-options", current.head_oid .. "^" },
-            cwd = repository.root,
-          }
-        end,
-        handle = function(current, result)
-          if result.ok then
-            current.base_oid = trim(result.value.stdout)
-            return true
-          end
-          if is_default_base_failure(result) then
-            current.base_oid = empty_tree_oid(repository)
-            return true
-          end
-          return false
-        end,
-      }
-    end
-  else
-    state.head_oid = repository.context.head_oid
-    if request.base ~= nil and request.base ~= "HEAD" then
-      steps[#steps + 1] = {
-        name = "base",
-        command = function()
-          return {
-            args = {
-              "rev-parse",
-              "--verify",
-              "--end-of-options",
-              request.base .. "^{commit}",
-            },
-            cwd = repository.root,
-          }
-        end,
-        handle = function(current, result)
-          if not result.ok then
-            return false
-          end
-          current.base_oid = trim(result.value.stdout)
-          return true
-        end,
-      }
-    elseif repository.context.unborn then
-      state.base_oid = empty_tree_oid(repository)
-    else
-      state.base_oid = repository.context.head_oid
-    end
-  end
-
-  if policy == "merge-base" then
-    steps[#steps + 1] = {
-      name = "merge_base",
-      command = function(current)
-        if not current.base_oid or not current.head_oid then
-          return nil
-        end
-        if current.base_oid == empty_tree_oid(repository) then
-          return nil
-        end
-        return {
-          args = { "merge-base", "--end-of-options", current.base_oid, current.head_oid },
-          cwd = repository.root,
-        }
-      end,
-      handle = function(current, result)
-        if not result.ok then
-          return false
-        end
-        current.base_oid = trim(result.value.stdout)
-        return true
-      end,
-    }
-  end
-
-  steps[#steps + 1] = {
-    name = "raw",
-    command = function(current)
-      return { args = diff_args(current, "raw"), cwd = repository.root }
-    end,
-    handle = function(current, result)
-      if not result.ok then
-        return false
-      end
-      current.raw = result.value.stdout
-      return true
-    end,
-  }
-
-  steps[#steps + 1] = {
-    name = "patch",
-    command = function(current)
-      return { args = diff_args(current, "patch"), cwd = repository.root }
-    end,
-    handle = function(current, result)
-      if not result.ok then
-        return false
-      end
-      current.patch = result.value.stdout
-      return true
-    end,
-  }
-
-  steps[#steps + 1] = {
-    name = "unmerged",
-    command = function()
-      return { args = { "ls-files", "-u", "-z" }, cwd = repository.root }
-    end,
-    handle = function(current, result)
-      if not result.ok then
-        return false
-      end
-      current.unmerged = result.value.stdout
-      return true
-    end,
-  }
-
-  if content_source == "worktree" then
-    steps[#steps + 1] = {
-      name = "untracked",
-      command = function()
-        return {
-          args = { "ls-files", "-z", "--others", "--exclude-standard" },
-          cwd = repository.root,
-        }
-      end,
-      handle = function(current, result)
-        if not result.ok then
-          return false
-        end
-        current.untracked = result.value.stdout
-        return true
-      end,
-    }
-  end
-
-  return pipeline(steps, state, function(result)
-    if not result.ok then
-      callback(result)
-      return
-    end
-    local current = result.value
-    callback(diff.build_comparison({
-      repository = repository,
-      content_source = current.content_source,
-      base_ref = current.base_ref,
-      base_oid = current.base_oid,
-      head_oid = current.head_oid,
-      policy = current.policy,
-      raw = current.raw or "",
-      patch = current.patch or "",
-      unmerged = current.unmerged or "",
-      untracked = current.untracked or "",
-      root = repository.root,
-    }))
+function M.fetch_ref(root, remote_url, sha, local_ref, callback)
+  M.exec({ "fetch", "--no-tags", "--no-write-fetch-head", remote_url, "+" .. sha .. ":" .. local_ref }, { cwd = root }, function(_, err)
+    if err then return callback(nil, err) end
+    M.exec({ "rev-parse", local_ref }, { cwd = root }, function(rev, rev_err)
+      if rev_err then return callback(nil, rev_err) end
+      if trim(rev.stdout) ~= sha then return callback(nil, "fetched ref does not match requested commit") end
+      callback(true, nil)
+    end)
   end)
 end
-
--- Produce an offline comparison for worktree, index, or commit content.
--- request = { cwd|repository, content_source, base?, head?, policy? }
-function M.compare(request, callback)
-  if type(request) ~= "table" then
-    error("git.compare: request must be a table", 2)
-  end
-  if type(callback) ~= "function" then
-    error("git.compare: callback must be a function", 2)
-  end
-  if not CONTENT_SOURCES[request.content_source] then
-    callback(contracts.err("invalid_request", "comparison content_source must be worktree, index, or commit", {
-      content_source = request.content_source,
-    }))
-    return nil
-  end
-
-  local completed = false
-  local cancelled = false
-  local current_handle = nil
-  local handle = {}
-
-  local function finish(result)
-    if completed then
-      return
-    end
-    completed = true
-    callback(result)
-  end
-
-  local function continue_with(repository)
-    if cancelled then
-      return
-    end
-    local started = run_compare(repository, request, function(result)
-      if cancelled then
-        return
-      end
-      finish(result)
-    end)
-    if not completed then
-      current_handle = started
-    end
-  end
-
-  if type(request.repository) == "table" then
-    continue_with(request.repository)
-  else
-    local discovery = M.discover({ cwd = request.cwd or vim.fn.getcwd() }, function(result)
-      if cancelled or completed then
-        return
-      end
-      if not result.ok then
-        finish(result)
-        return
-      end
-      continue_with(result.value)
-    end)
-    if current_handle == nil and not completed then
-      current_handle = discovery
-    end
-  end
-
-  function handle.cancel()
-    if completed or cancelled then
-      return false
-    end
-    cancelled = true
-    if current_handle then
-      current_handle.cancel()
-    end
-    finish(contracts.err("cancelled", "git comparison cancelled"))
-    return true
-  end
-
-  function handle.is_cancelled()
-    return cancelled
-  end
-
-  return handle
+function M.show_file(root, ref, rel_path)
+  local ok, result = pcall(vim.system, command({ "show", ref .. ":" .. rel_path }), { cwd = root, text = false })
+  if not ok then return nil, tostring(result) end
+  local res = result:wait()
+  if res.code ~= 0 then return nil, trim(res.stderr) ~= "" and trim(res.stderr) or "git show failed" end
+  return res.stdout or "", nil
 end
-
+local function parse_raw(raw)
+  local files, tokens = {}, {}
+  for part in (raw or ""):gmatch("([^%z]+)") do tokens[#tokens + 1] = part end
+  local i = 1
+  while i <= #tokens do
+    local header = tokens[i]
+    i = i + 1
+    if header:sub(1, 1) == ":" then
+      local fields = vim.split(header:sub(2), " ", { plain = true, trimempty = true })
+      local code = (fields[5] or "M"):sub(1, 1)
+      local path_old, path_new
+      if code == "R" or code == "C" then path_old, path_new, i = tokens[i], tokens[i + 1], i + 2
+      else
+        local path = tokens[i]
+        i = i + 1
+        if code == "A" then path_new = path elseif code == "D" then path_old = path else path_old, path_new = path, path end
+      end
+      local status = code == "A" and "added" or code == "D" and "deleted" or (code == "R" or code == "C") and "renamed" or "modified"
+      files[#files + 1] = { path = path_new or path_old, path_old = path_old, path_new = path_new, status = status, binary = false, hunks = {} }
+    end
+  end
+  return files
+end
+local function strip_path(value)
+  if value == "/dev/null" or value == nil then return nil end
+  value = value:gsub("\t$", "")
+  if value:sub(1, 2) == "a/" or value:sub(1, 2) == "b/" then return value:sub(3) end
+  return value
+end
+local function parse_hunk_header(line)
+  local os, oc, ns, nc = line:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@")
+  if not os then return nil end
+  return { header = line, old_start = tonumber(os), old_count = oc ~= "" and tonumber(oc) or 1, new_start = tonumber(ns), new_count = nc ~= "" and tonumber(nc) or 1, rows = {} }
+end
+local function add_row(hunk, kind, text, old_line, new_line)
+  hunk.rows[#hunk.rows + 1] = { kind = kind, text = text, old_line = old_line, new_line = new_line }
+end
+local function parse_unified(text)
+  local sections, current, hunk = {}, nil, nil
+  local old_line, new_line = 0, 0
+  for line in ((text or "") .. "\n"):gmatch("(.-)\n") do
+    if line:sub(1, 11) == "diff --git " then
+      local old_p, new_p = line:match("^diff %-%-git a/(.+) b/(.+)$")
+      current = { old_path = old_p, new_path = new_p, binary = false, hunks = {} }
+      sections[#sections + 1] = current
+      hunk = nil
+    elseif current then
+      if line:sub(1, 4) == "--- " then current.old_path = strip_path(line:sub(5))
+      elseif line:sub(1, 4) == "+++ " then current.new_path = strip_path(line:sub(5))
+      elseif line:sub(1, 12) == "rename from " then current.old_path = line:sub(13)
+      elseif line:sub(1, 10) == "rename to " then current.new_path = line:sub(11)
+      elseif line:sub(1, 13) == "Binary files " or line == "GIT binary patch" then current.binary, hunk = true, nil
+      elseif line:sub(1, 3) == "@@ " then
+        hunk = parse_hunk_header(line)
+        if hunk then current.hunks[#current.hunks + 1] = hunk; old_line, new_line = hunk.old_start, hunk.new_start end
+      elseif hunk then
+        local prefix = line:sub(1, 1)
+        if prefix == " " then add_row(hunk, "context", line:sub(2), old_line, new_line); old_line, new_line = old_line + 1, new_line + 1
+        elseif prefix == "+" then add_row(hunk, "addition", line:sub(2), nil, new_line); new_line = new_line + 1
+        elseif prefix == "-" then add_row(hunk, "deletion", line:sub(2), old_line, nil); old_line = old_line + 1 end
+      end
+    end
+  end
+  return sections
+end
+local function split_bytes(bytes)
+  if bytes == nil or bytes == "" then return {} end
+  local s = bytes:gsub("\r\n", "\n"):gsub("\r", "\n")
+  if s:sub(-1) == "\n" then s = s:sub(1, -2) end
+  local lines = {}
+  for line in (s .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
+  return lines
+end
+local function attach_patches(files, sections)
+  for _, section in ipairs(sections) do
+    local target
+    for _, file in ipairs(files) do
+      if (section.new_path and (file.path_new == section.new_path or file.path == section.new_path))
+        or (section.old_path and (file.path_old == section.old_path or file.path == section.old_path)) then
+        target = file
+        break
+      end
+    end
+    if target then
+      if section.binary then target.binary, target.status, target.hunks = true, "binary", {} else target.hunks = section.hunks or {} end
+    end
+  end
+end
+local function untracked_files(root, names_text)
+  local files = {}
+  for path in (names_text or ""):gmatch("([^%z]+)") do
+    local bytes = store.read_bytes(root .. "/" .. path) or ""
+    local file = { path = path, path_old = nil, path_new = path, status = "untracked", binary = false, hunks = {} }
+    if bytes:find("\0", 1, true) then file.binary, file.status = true, "binary"
+    else
+      local lines, rows = split_bytes(bytes), {}
+      for index, line in ipairs(lines) do rows[index] = { kind = "addition", text = line, old_line = nil, new_line = index } end
+      if #lines > 0 then
+        file.hunks[1] = { header = ("@@ -0,0 +1,%d @@"):format(#lines), old_start = 0, old_count = 0, new_start = 1, new_count = #lines, rows = rows }
+      end
+    end
+    files[#files + 1] = file
+  end
+  return files
+end
+local function resolve_base_sync(opts)
+  local root, base_ref = opts.root, opts.base_ref or "HEAD"
+  local merge = opts.policy == "merge-base"
+  local args = merge and { "merge-base", base_ref, opts.head_ref or "HEAD" } or { "rev-parse", "--verify", base_ref }
+  local res = M.exec_sync(args, { cwd = root })
+  if res and res.code == 0 then return trim(res.stdout), nil end
+  if base_ref == "HEAD" then return EMPTY_TREE, nil end
+  return nil, (merge and "could not resolve merge base for " or "could not resolve base_ref: ") .. base_ref
+end
+local function collect(root, source, raw_args, text_args, head_oid, finish, callback)
+  M.exec(raw_args, { cwd = root }, function(raw_res, raw_err)
+    if raw_err then return callback(nil, raw_err) end
+    local files = parse_raw(raw_res.stdout)
+    M.exec(text_args, { cwd = root }, function(text_res, text_err)
+      if text_err then return callback(nil, text_err) end
+      attach_patches(files, parse_unified(text_res.stdout))
+      if source ~= "worktree" then return finish(files, head_oid) end
+      M.exec({ "ls-files", "--others", "--exclude-standard", "-z" }, { cwd = root }, function(ls_res, ls_err)
+        if ls_err then return callback(nil, ls_err) end
+        for _, file in ipairs(untracked_files(root, ls_res.stdout)) do files[#files + 1] = file end
+        finish(files, head_oid)
+      end)
+    end)
+  end)
+end
+function M.diff(opts, callback)
+  opts = opts or {}
+  local root = opts.root
+  if not root or root == "" then return callback(nil, "root is required") end
+  local source, context = opts.content_source or "worktree", tostring(opts.context or 3)
+  local base_oid, base_err = resolve_base_sync(opts)
+  if not base_oid then return callback(nil, base_err) end
+  if base_oid == EMPTY_TREE then M.exec_sync({ "hash-object", "-w", "-t", "tree", "/dev/null" }, { cwd = root }) end
+  local function finish(files, head_oid)
+    table.sort(files, function(a, b) return tostring(a.path) < tostring(b.path) end)
+    callback({ base_oid = base_oid, head_oid = head_oid, files = files }, nil)
+  end
+  local flags = { "diff", "--no-ext-diff", "--no-textconv" }
+  if source == "worktree" or source == "index" then
+    local extra = source == "index" and { "--cached" } or {}
+    local function args(kind)
+      local a = vim.list_extend(vim.deepcopy(flags), kind == "raw" and { "--raw", "-z", "-M" } or { "-U" .. context, "--no-color", "-M" })
+      a = vim.list_extend(a, extra)
+      a[#a + 1] = base_oid
+      return a
+    end
+    collect(root, source, args("raw"), args("text"), nil, finish, callback)
+  else
+    local head_ref = opts.head_ref or "HEAD"
+    local head_res = M.exec_sync({ "rev-parse", "--verify", head_ref }, { cwd = root })
+    if not head_res or head_res.code ~= 0 then return callback(nil, "could not resolve head ref: " .. head_ref) end
+    local head_oid = trim(head_res.stdout)
+    local raw_args = vim.list_extend(vim.deepcopy(flags), { "--raw", "-z", "-M", base_oid, head_oid })
+    local text_args = vim.list_extend(vim.deepcopy(flags), { "-U" .. context, "--no-color", "-M", base_oid, head_oid })
+    collect(root, source, raw_args, text_args, head_oid, finish, callback)
+  end
+end
+M.EMPTY_TREE = EMPTY_TREE
+M.parse_url = parse_url
 return M

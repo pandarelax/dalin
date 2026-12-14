@@ -1,377 +1,262 @@
--- `:Review` parser, handler registry, completion, and command registration.
-
-local contracts = require("review.contracts")
+-- Declarative :Review command parser, completion, and dispatch.
 
 local M = {}
+local handlers = {}
 
-local ACTION_LIST = {
-  "apply",
-  "attach",
-  "clear",
-  "close",
-  "comment",
-  "delete",
-  "detach",
-  "diff",
-  "disable",
-  "enable",
-  "explorer",
-  "export",
-  "files",
-  "find",
-  "gc",
-  "health",
-  "help",
-  "hunks",
-  "import",
-  "migrate",
-  "next",
-  "pr",
-  "pr-create",
-  "prev",
-  "publish",
-  "reanchor",
-  "refresh",
-  "reopen",
-  "reply",
-  "resolve",
-  "restore",
-  "reviewed",
-  "sessions",
-  "start",
-  "status",
-  "suggest",
-  "target",
-  "thread",
-  "threads",
-  "toggle",
-  "undo",
+local ACTIONS = {
+  start    = { flags = { new = "bool", name = "str", base = "str", source = "str" }, desc = "Start or resume a local review session" },
+  stop     = { flags = {}, desc = "Stop review UI and clear overlays" },
+  status   = { flags = {}, desc = "Show active review session summary" },
+  sessions = { flags = {}, desc = "List or switch sessions" },
+  comment  = { flags = { file = "bool", type = "str", body = "str" }, desc = "Add a comment at cursor or selection" },
+  suggest  = { flags = { body = "str" }, desc = "Suggest a code replacement for selection" },
+  apply    = { flags = { id = "str" }, desc = "Apply a suggestion to the buffer" },
+  thread   = { flags = { id = "str" }, desc = "Open thread at cursor" },
+  reply    = { flags = { id = "str", body = "str" }, desc = "Reply to thread at cursor" },
+  resolve  = { flags = { id = "str" }, desc = "Resolve thread at cursor" },
+  reopen   = { flags = { id = "str" }, desc = "Reopen thread at cursor" },
+  delete   = { flags = { id = "str" }, desc = "Soft-delete thread at cursor" },
+  undo     = { flags = {}, desc = "Undo last thread deletion" },
+  find     = { flags = { all = "bool", resolved = "bool", addressed = "bool" }, desc = "Find threads with picker" },
+  next     = { flags = { all = "bool" }, desc = "Jump to next thread" },
+  prev     = { flags = { all = "bool" }, desc = "Jump to previous thread" },
+  diff     = { flags = { base = "str", staged = "bool" }, desc = "Open builtin unified diff viewer" },
+  refresh  = { flags = {}, desc = "Re-resolve thread anchors against current files" },
+  reviewed = { flags = {}, desc = "Toggle reviewed mark for current file" },
+  toggle   = { flags = {}, desc = "Toggle preview, signs, or resolved visibility" },
+  export   = { flags = { json = "bool", md = "bool", out = "str", all = "bool", path = "str" }, desc = "Export feedback" },
+  help     = { flags = {}, desc = "Show :Review commands" },
+  pr       = { flags = { cached = "bool", remote = "str" }, desc = "Open a GitHub PR for review" },
+  import   = { flags = {}, desc = "Import updates for the active PR session" },
+  publish  = { flags = { approve = "bool", ["request-changes"] = "bool", comment = "bool", pending = "bool", ["dry-run"] = "bool", body = "str" }, desc = "Preview and publish PR review feedback" },
 }
-
-local ACTIONS = {}
-for _, name in ipairs(ACTION_LIST) do
-  ACTIONS[name] = true
-end
-
-local VALUE_FLAGS = {
-  ["name"] = true,
-  ["source"] = true,
-  ["base"] = true,
-  ["commit"] = true,
-  ["head"] = true,
-  ["id"] = true,
-  ["type"] = true,
-  ["session"] = true,
-  ["filter"] = true,
-  ["out"] = true,
-  ["pr"] = true,
-  ["submit"] = true,
-  ["older-than"] = true,
-  ["scope"] = true,
-  ["expected-generation"] = true,
-  ["storage-root"] = true,
-  ["request-id"] = true,
-  ["body"] = true,
-  ["reuse"] = true,
-  ["reconcile"] = true,
-  ["attempt"] = true,
-  ["operation"] = true,
-  ["node-id"] = true,
-  ["remote-id"] = true,
-  ["evidence"] = true,
-  ["title"] = true,
-  ["remote"] = true,
-  ["hostname"] = true,
-  ["owner"] = true,
-  ["repo"] = true,
-  ["value"] = true,
+local ALIASES = { disable = "stop", threads = "find" }
+local ENUMS = {
+  type = { "issue", "question", "nitpick", "suggestion" },
+  source = { "worktree", "index" },
 }
-
-local BOOLEAN_FLAGS = {
-  ["file"] = true,
-  ["new"] = true,
-  ["direct"] = true,
-  ["merge-base"] = true,
-  ["pending"] = true,
-  ["approve"] = true,
-  ["comment"] = true,
-  ["request-changes"] = true,
-  ["dry-run"] = true,
-  ["json"] = true,
-  ["md"] = true,
-  ["bundle"] = true,
-  ["all"] = true,
-  ["worktree"] = true,
-  ["cached"] = true,
-  ["draft-pr"] = true,
-  ["signs"] = true,
-  ["preview"] = true,
-  ["resolved"] = true,
-  ["resume"] = true,
-  ["rebind"] = true,
-  ["recover"] = true,
-  ["merge"] = true,
-}
-
-local HANDLERS = {}
+local TOGGLE_TARGETS = { "preview", "signs", "resolved" }
 
 local function tokenize(line)
-  local tokens = {}
-  local index = 1
-  while index <= #line do
-    while index <= #line and line:sub(index, index):match("%s") do
-      index = index + 1
-    end
-    if index > #line then
-      break
-    end
-    local quote = line:sub(index, index)
-    if quote == '"' or quote == "'" then
-      index = index + 1
-      local buffer = {}
-      while index <= #line do
-        local char = line:sub(index, index)
-        if char == "\\" and index < #line then
-          index = index + 1
-          buffer[#buffer + 1] = line:sub(index, index)
-        elseif char == quote then
-          index = index + 1
-          break
+  local tokens, i, n = {}, 1, #(line or "")
+  line = line or ""
+  while i <= n do
+    while i <= n and line:sub(i, i):match("%s") do i = i + 1 end
+    if i > n then break end
+    local buf, quote = {}, nil
+    while i <= n do
+      local ch = line:sub(i, i)
+      if quote then
+        if ch == "\\" and quote == '"' and i < n then
+          buf[#buf + 1] = line:sub(i + 1, i + 1)
+          i = i + 2
+        elseif ch == quote then
+          quote = nil
+          i = i + 1
         else
-          buffer[#buffer + 1] = char
-        end
-        index = index + 1
-      end
-      tokens[#tokens + 1] = table.concat(buffer)
-    else
-      local start = index
-      while index <= #line and not line:sub(index, index):match("%s") do
-        index = index + 1
-      end
-      tokens[#tokens + 1] = line:sub(start, index - 1)
-    end
-  end
-  return tokens
-end
-
-function M.actions()
-  return vim.deepcopy(ACTION_LIST)
-end
-
-function M.registered_actions()
-  local values = {}
-  for action in pairs(HANDLERS) do
-    values[#values + 1] = action
-  end
-  table.sort(values)
-  return values
-end
-
-function M.help()
-  return table.concat({
-    "efiew :Review commands",
-    "  actions: " .. table.concat(ACTION_LIST, ", "),
-    "  common flags: --name, --source worktree|index, --base <ref>, --commit <oid>,",
-    "                --file, --type note|issue|suggestion|praise, --session <id>",
-    "  ranges: :'<,'>Review comment anchors the visual line selection",
-  }, "\n")
-end
-
-function M.parse(line, context)
-  context = context or {}
-  local tokens = tokenize(line or "")
-  local action = tokens[1]
-  if action == nil then
-    return contracts.err(
-      contracts.ERROR_CODES.missing_action,
-      "missing :Review action",
-      { usage = ":Review <action> [options]" }
-    )
-  end
-  if not ACTIONS[action] then
-    return contracts.err(
-      contracts.ERROR_CODES.unknown_action,
-      ("unknown :Review action %q"):format(action),
-      { action = action }
-    )
-  end
-
-  local flags = {}
-  local positionals = {}
-  local index = 2
-  local stop_flags = false
-  while index <= #tokens do
-    local token = tokens[index]
-    if token == "--" and not stop_flags then
-      stop_flags = true
-      index = index + 1
-    elseif not stop_flags and token:sub(1, 2) == "--" then
-      local key, inline = token:match("^%-%-([%w%-]+)=(.*)$")
-      if key == nil then
-        key = token:sub(3)
-      end
-      if VALUE_FLAGS[key] then
-        local value = inline
-        if value == nil then
-          value = tokens[index + 1]
-          if value == nil then
-            return contracts.err("invalid_flag", "--" .. key .. " requires a value", {
-              action = action,
-              flag = key,
-            })
-          end
-          index = index + 1
-        end
-        flags[key] = value
-      elseif BOOLEAN_FLAGS[key] then
-        if inline ~= nil then
-          flags[key] = inline
-        else
-          flags[key] = true
+          buf[#buf + 1] = ch
+          i = i + 1
         end
       else
-        return contracts.err("invalid_flag", ("unknown flag --%s"):format(key), {
-          action = action,
-          flag = key,
-        })
+        if ch == '"' or ch == "'" then
+          quote = ch
+          i = i + 1
+        elseif ch == "\\" and i < n then
+          buf[#buf + 1] = line:sub(i + 1, i + 1)
+          i = i + 2
+        elseif ch:match("%s") then
+          break
+        else
+          buf[#buf + 1] = ch
+          i = i + 1
+        end
       end
-      index = index + 1
+    end
+    if quote then return nil, "unterminated quote" end
+    tokens[#tokens + 1] = table.concat(buf)
+  end
+  return tokens, nil
+end
+
+local function normalize_range(range_ctx)
+  if range_ctx == nil then return nil end
+  if type(range_ctx) == "number" then
+    return { line1 = range_ctx, line2 = range_ctx, start_line = range_ctx, end_line = range_ctx }
+  end
+  if type(range_ctx) == "table" then
+    local l1 = range_ctx.line1 or range_ctx.start_line
+    local l2 = range_ctx.line2 or range_ctx.end_line or l1
+    if type(l1) == "number" and type(l2) == "number" then
+      local start_line, end_line = math.min(l1, l2), math.max(l1, l2)
+      return { line1 = start_line, line2 = end_line, start_line = start_line, end_line = end_line }
+    end
+    return range_ctx
+  end
+  return nil
+end
+
+function M.parse(line, range_ctx)
+  local tokens, err = tokenize(line or "")
+  if not tokens then return nil, err end
+  if #tokens == 0 then return nil, "missing action" end
+  local raw_action = tokens[1]
+  local action = ALIASES[raw_action] or raw_action
+  local spec = ACTIONS[action]
+  if not spec then return nil, "unknown action: " .. raw_action end
+
+  local flags, positionals, i, end_flags = {}, {}, 2, false
+  while i <= #tokens do
+    local token = tokens[i]
+    i = i + 1
+    if not end_flags and token == "--" then
+      end_flags = true
+    elseif not end_flags and token:sub(1, 2) == "--" then
+      local name, value = token:match("^%-%-([^=]+)=(.*)$")
+      local has_eq = name ~= nil
+      if not name then name = token:sub(3) end
+      local kind = spec.flags[name]
+      if not kind then return nil, ("unknown flag for %s: --%s"):format(action, name) end
+      if kind == "bool" then
+        if has_eq then
+          if value == "true" then flags[name] = true
+          elseif value == "false" then flags[name] = false
+          else return nil, ("flag --%s does not take a value"):format(name) end
+        else
+          flags[name] = true
+        end
+      else
+        if not has_eq then
+          if i > #tokens then return nil, ("flag --%s requires a value"):format(name) end
+          value = tokens[i]
+          i = i + 1
+        end
+        flags[name] = value
+      end
     else
       positionals[#positionals + 1] = token
-      index = index + 1
     end
   end
-
-  local range = nil
-  if (context.range or 0) > 0 and context.line1 ~= nil and context.line2 ~= nil then
-    range = {
-      start_line = math.min(context.line1, context.line2),
-      end_line = math.max(context.line1, context.line2),
-    }
-  end
-
-  return contracts.ok({
-    action = action,
-    flags = flags,
-    positionals = positionals,
-    range = range,
-    raw = line,
-  })
+  return { action = action, flags = flags, positionals = positionals, range = normalize_range(range_ctx) }, nil
 end
 
-function M.register(action, handler)
-  if not ACTIONS[action] then
-    error("review.commands.register: unknown action " .. tostring(action), 2)
-  end
-  HANDLERS[action] = handler
+local function starts_with(value, prefix)
+  return value:sub(1, #prefix) == prefix
 end
 
-function M.unregister(action)
-  HANDLERS[action] = nil
-end
-
-function M.dispatch(line, context)
-  local parsed = M.parse(line, context)
-  if not parsed.ok then
-    return parsed
-  end
-  local handler = HANDLERS[parsed.value.action]
-  if handler == nil then
-    return contracts.not_implemented(parsed.value.action)
-  end
-  local result = handler.run(parsed.value, context)
-  if not contracts.is_result(result) then
-    return contracts.err("invalid_request", "command handler returned a non-Result value", {
-      action = parsed.value.action,
-    })
-  end
-  return result
+local function sorted_keys(tbl)
+  local keys = vim.tbl_keys(tbl)
+  table.sort(keys)
+  return keys
 end
 
 function M.complete(arglead, cmdline, cursorpos)
-  local before = cmdline:sub(1, cursorpos)
-  local words = vim.split(before, "%s+", { trimempty = true })
-  local ends_with_space = before:match("%s$") ~= nil
+  arglead = arglead or ""
+  local prefix = (cmdline or ""):sub(1, cursorpos or #(cmdline or ""))
+  local rest = prefix:match("[Rr]eview%s+(.*)$") or ""
+  local words = {}
+  for word in rest:gmatch("%S+") do words[#words + 1] = word end
+  if arglead ~= "" and #words > 0 and words[#words] == arglead then table.remove(words) end
+  local action = words[1]
+  if action then action = ALIASES[action] or action end
 
-  if #words == 1 then
+  if not action then
+    local candidates = {}
+    for _, name in ipairs(sorted_keys(ACTIONS)) do candidates[#candidates + 1] = name end
+    for _, name in ipairs(sorted_keys(ALIASES)) do candidates[#candidates + 1] = name end
+    table.sort(candidates)
     local matches = {}
-    for _, name in ipairs(ACTION_LIST) do
-      if name:sub(1, #arglead) == arglead then
-        matches[#matches + 1] = name
-      end
+    for _, name in ipairs(candidates) do
+      if starts_with(name, arglead) then matches[#matches + 1] = name end
     end
     return matches
   end
-  if #words == 2 and not ends_with_space then
-    local partial = words[2] or arglead
+  local spec = ACTIONS[action]
+  if not spec then return {} end
+
+  local enum_values = {}
+  local flag_value = arglead:match("^%-%-([%w%-]+)=(.*)$")
+  if flag_value then
+    local flag_name, current = arglead:match("^%-%-([%w%-]+)=(.*)$")
+    local values = ENUMS[flag_name] or {}
+    for _, value in ipairs(values) do
+      if starts_with(value, current) then enum_values[#enum_values + 1] = ("--%s=%s"):format(flag_name, value) end
+    end
+    return enum_values
+  end
+  if starts_with(arglead, "--") then
     local matches = {}
-    for _, name in ipairs(ACTION_LIST) do
-      if name:sub(1, #partial) == partial then
-        matches[#matches + 1] = name
-      end
+    for _, name in ipairs(sorted_keys(spec.flags)) do
+      local flag = "--" .. name
+      if starts_with(flag, arglead) then matches[#matches + 1] = flag end
     end
     return matches
   end
-
-  local action = words[2]
-  local handler = HANDLERS[action]
-  if handler and handler.complete then
-    local parsed = M.parse(table.concat(words, " ", 2))
-    if parsed.ok then
-      return handler.complete(arglead, parsed.value)
-    end
-  end
-
-  if arglead:sub(1, 2) == "--" then
+  local previous = words[#words]
+  local previous_name = previous and previous:match("^%-%-(.+)$")
+  if previous_name and ENUMS[previous_name] then
     local matches = {}
-    for flag in pairs(VALUE_FLAGS) do
-      matches[#matches + 1] = "--" .. flag
+    for _, value in ipairs(ENUMS[previous_name]) do
+      if starts_with(value, arglead) then matches[#matches + 1] = value end
     end
-    for flag in pairs(BOOLEAN_FLAGS) do
-      matches[#matches + 1] = "--" .. flag
+    return matches
+  end
+  if action == "toggle" and (previous == "toggle" or #words == 1) then
+    local matches = {}
+    for _, value in ipairs(TOGGLE_TARGETS) do
+      if starts_with(value, arglead) then matches[#matches + 1] = value end
     end
-    table.sort(matches)
-    local filtered = {}
-    for _, flag in ipairs(matches) do
-      if flag:sub(1, #arglead) == arglead then
-        filtered[#filtered + 1] = flag
-      end
-    end
-    return filtered
+    return matches
   end
   return {}
 end
 
-function M.handle(line, context)
-  local result = M.dispatch(line, context)
-  if not result.ok then
-    local level = vim.log.levels.ERROR
-    if result.error.code == contracts.ERROR_CODES.not_implemented then
-      level = vim.log.levels.WARN
-    end
-    vim.notify("efiew: " .. result.error.message, level)
-  end
-  return result
+function M.register(action, fn)
+  if not ACTIONS[action] and not ALIASES[action] then return nil, "unknown action: " .. tostring(action) end
+  if type(fn) ~= "function" then return nil, "handler must be a function" end
+  handlers[action] = fn
+  return true, nil
 end
 
-function M.register_command()
-  pcall(vim.api.nvim_del_user_command, "Review")
-  vim.api.nvim_create_user_command("Review", function(command)
-    M.handle(command.args, {
-      range = command.range,
-      line1 = command.line1,
-      line2 = command.line2,
-    })
+function M.dispatch(line, range_ctx)
+  local parsed, parse_err = M.parse(line, range_ctx)
+  if not parsed then return nil, parse_err end
+  local fn = handlers[parsed.action]
+  if not fn then return nil, "action not implemented: " .. parsed.action end
+  local ok, value, err = pcall(fn, parsed)
+  if not ok then return nil, tostring(value) end
+  return value, err
+end
+
+function M.setup_user_command()
+  vim.api.nvim_create_user_command("Review", function(opts)
+    local range_ctx = nil
+    if opts.range and opts.range > 0 then range_ctx = { line1 = opts.line1, line2 = opts.line2 } end
+    local _, err = M.dispatch(opts.args or "", range_ctx)
+    if err then vim.notify("efiew: " .. tostring(err), vim.log.levels.ERROR) end
   end, {
     nargs = "*",
     range = true,
-    desc = "efiew code review commands",
     complete = M.complete,
+    desc = "efiew review",
   })
 end
 
-function M.register_defaults()
-  M.register_command()
+function M.help_text()
+  local lines = { "efiew :Review commands:" }
+  for _, name in ipairs(sorted_keys(ACTIONS)) do
+    local spec = ACTIONS[name]
+    local flags = {}
+    for _, flag in ipairs(sorted_keys(spec.flags)) do
+      flags[#flags + 1] = "--" .. flag
+    end
+    local flag_text = #flags > 0 and ("[" .. table.concat(flags, " ") .. "]") or ""
+    lines[#lines + 1] = ("  %-10s %-42s %s"):format(name, flag_text, spec.desc)
+  end
+  lines[#lines + 1] = "  aliases: disable -> stop, threads -> find"
+  return table.concat(lines, "\n")
 end
+
+M.ACTIONS = ACTIONS
+M.ALIASES = ALIASES
 
 return M
