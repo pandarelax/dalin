@@ -31,20 +31,33 @@ local function author_name(actor)
   return "unknown"
 end
 
-local function thread_location(thread)
+local function thread_path(thread)
   local anchor = thread.anchor or {}
   local original = anchor.original or {}
   local current = anchor.current or {}
-  local path = current.path or original.path or "?"
-  if anchor.scope == "file" then return path end
+  return current.path or original.path or "?"
+end
+
+local function thread_range(thread)
+  local anchor = thread.anchor or {}
+  if anchor.scope == "file" then return nil end
+  local original = anchor.original or {}
+  local current = anchor.current or {}
   local start_line = original.start_line
   local end_line = original.end_line or start_line
   if current.start_line and (current.state == "exact" or current.state == "mapped") then
     start_line, end_line = current.start_line, current.end_line or current.start_line
   end
-  if type(start_line) ~= "number" then return path end
+  if type(start_line) ~= "number" then return nil end
+  return start_line, end_line or start_line
+end
+
+local function thread_location(thread)
+  local path = thread_path(thread)
+  local start_line, end_line = thread_range(thread)
+  if not start_line then return path end
   if start_line == end_line then return ("%s:%d"):format(path, start_line) end
-  return ("%s:%d-%d"):format(path, start_line, end_line or start_line)
+  return ("%s:%d-%d"):format(path, start_line, end_line)
 end
 
 local function suggestion_block(suggestion)
@@ -111,39 +124,91 @@ function M.to_markdown(envelope)
   return table.concat(lines, "\n") .. "\n"
 end
 
-local function to_prompt_thread(thread)
-  local lines = {}
-  local header = ("@%s [%s] (id: %s)"):format(thread_location(thread), thread.type or "issue", thread.id)
-  if thread.resolution == "resolved" then header = header .. " [resolved]" end
-  lines[#lines + 1] = header
-  local anchor = thread.anchor or {}
-  if anchor.scope ~= "file" then
-    for _, line in ipairs((anchor.original and anchor.original.selected_lines) or {}) do
-      lines[#lines + 1] = "> " .. line
+local function suggestion_prompt_block(suggestion)
+  local replacement = suggestion.replacement_lines or {}
+  local longest = 0
+  for _, line in ipairs(replacement) do
+    for run in tostring(line):gmatch("`+") do
+      if #run > longest then longest = #run end
     end
   end
-  local comments = thread.comments or {}
-  for _, comment in ipairs(comments) do
-    local body = type(comment.body) == "string" and comment.body or ""
-    if #comments == 1 then
-      if body ~= "" then lines[#lines + 1] = body end
-    elseif body:find("\n", 1, true) then
-      lines[#lines + 1] = ("**%s**"):format(author_name(comment.author))
-      lines[#lines + 1] = body
-    else
-      lines[#lines + 1] = ("**%s**: %s"):format(author_name(comment.author), body)
+  local fence = string.rep("`", math.max(3, longest + 1))
+  local lines = { fence }
+  vim.list_extend(lines, replacement)
+  lines[#lines + 1] = fence
+  return lines
+end
+
+local function prompt_thread_lines(thread)
+  local blocks = {}
+  for _, comment in ipairs(thread.comments or {}) do
+    if not comment.deleted_at then
+      local block = {}
+      local body = type(comment.body) == "string" and comment.body or ""
+      if body ~= "" then
+        vim.list_extend(block, vim.split(body, "\n", { plain = true }))
+      end
+      if comment.suggestion then
+        block[#block + 1] = "Replace with:"
+        vim.list_extend(block, suggestion_prompt_block(comment.suggestion))
+      end
+      if #block > 0 then blocks[#blocks + 1] = table.concat(block, "\n") end
     end
-    if comment.suggestion then vim.list_extend(lines, suggestion_block(comment.suggestion)) end
   end
-  local report = threads.latest_report(thread)
-  if report then
-    lines[#lines + 1] = ("Report (%s): %s"):format(report.state or "report", report.body or "")
+  if #blocks == 0 then return {} end
+  return vim.split(table.concat(blocks, "\n"), "\n", { plain = true })
+end
+
+local function prompt_line_label(thread)
+  local start_line, end_line = thread_range(thread)
+  if not start_line then return nil end
+  if start_line == end_line then return ("L%d"):format(start_line) end
+  return ("L%d-%d"):format(start_line, end_line)
+end
+
+local function prompt_thread_has_suggestion(thread)
+  for _, comment in ipairs(thread.comments or {}) do
+    if not comment.deleted_at and comment.suggestion then return true end
   end
-  return table.concat(lines, "\n")
+  return false
 end
 
 function M.to_prompt(envelope)
-  return table.concat(vim.tbl_map(to_prompt_thread, envelope.threads or {}), "\n\n")
+  local order, groups = {}, {}
+  for _, thread in ipairs(envelope.threads or {}) do
+    local path = thread_path(thread)
+    if not groups[path] then
+      groups[path] = {}
+      order[#order + 1] = path
+    end
+    local group = groups[path]
+    group[#group + 1] = thread
+  end
+  local blocks = {}
+  for _, path in ipairs(order) do
+    local group = groups[path]
+    if #group == 1 then
+      local lines = { "@" .. thread_location(group[1]) }
+      vim.list_extend(lines, prompt_thread_lines(group[1]))
+      blocks[#blocks + 1] = table.concat(lines, "\n")
+    else
+      local lines = { "@" .. path }
+      for _, thread in ipairs(group) do
+        local body = prompt_thread_lines(thread)
+        if #body > 0 then
+          local label = prompt_line_label(thread)
+          if label and #body == 1 and not prompt_thread_has_suggestion(thread) then
+            lines[#lines + 1] = label .. ": " .. body[1]
+          else
+            if label then lines[#lines + 1] = label .. ":" end
+            vim.list_extend(lines, body)
+          end
+        end
+      end
+      blocks[#blocks + 1] = table.concat(lines, "\n")
+    end
+  end
+  return table.concat(blocks, "\n\n")
 end
 
 local function infer_format(out, format)

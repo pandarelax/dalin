@@ -205,7 +205,7 @@ local function export_items(ctx, selected, opts)
   if #ids == 0 then return nil, nil end
   local fresh, read_err = load_session(ctx)
   if not fresh then return nil, read_err end
-  opts = vim.tbl_extend("force", { format = ctx.config.export.format, ids = ids }, opts or {})
+  opts = vim.tbl_extend("force", { ids = ids }, opts or {})
   return export_threads(ctx, fresh, opts)
 end
 
@@ -258,9 +258,7 @@ local function open_thread_ui(ctx, thread)
     export = function(th, target)
       local fresh, read_err = load_session(ctx)
       if not fresh then return nil, read_err end
-      return export_threads(ctx, fresh, {
-        ids = { th.id }, to = target, format = ctx.config.export.format,
-      })
+      return export_threads(ctx, fresh, { ids = { th.id }, to = target })
     end,
   }
   return require("review.ui.thread").open(thread, {
@@ -621,8 +619,8 @@ handlers.find = function(cmd)
     if export_err then notify(export_err, vim.log.levels.ERROR) end
   end
   local key_actions = {
-    ["<c-y>"] = { desc = "efiew copy selected threads", fn = function(_, items) export_selected(items, "clipboard") end },
-    ["<a-a>"] = { desc = "efiew send selected threads to sidekick", fn = function(_, items) export_selected(items, "sidekick") end },
+    ["<c-y>"] = { name = "efiew_copy", fn = function(items) export_selected(items, "clipboard") end },
+    ["<a-a>"] = { name = "efiew_send", fn = function(items) export_selected(items, "sidekick") end },
   }
   picker.select(items, {
     picker = ctx.config.ui.picker, title = "Review threads", key_actions = key_actions,
@@ -811,7 +809,6 @@ handlers.export = function(cmd)
   local flags = cmd.flags
   local format_count = (flags.prompt and 1 or 0) + (flags.md and 1 or 0) + (flags.json and 1 or 0)
   if format_count > 1 then return nil, "provide only one of --prompt, --md, or --json" end
-  if flags.id and flags.ids then return nil, "provide either --id or --ids, not both" end
   local scope_count = (flags.current and 1 or 0) + (flags.select and 1 or 0)
     + (flags.id and 1 or 0) + (flags.ids and 1 or 0)
   if scope_count > 1 then

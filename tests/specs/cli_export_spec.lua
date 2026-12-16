@@ -195,10 +195,11 @@ return {
         "export", "--repo", repo.dir, "--id", id1, "--prompt",
       })
       t.eq(single_res.code, 0)
-      t.match(single_res.stdout, "@src/app%.lua:3 %[issue%]")
-      t.match(single_res.stdout, "first cli comment")
+      t.eq(single_res.stdout, "@src/app.lua:3\nfirst cli comment\n")
       t.falsy(single_res.stdout:find("second cli comment", 1, true))
-      t.falsy(single_res.stdout:find(":3%-3", 1, true))
+      t.falsy(single_res.stdout:find(":3-3", 1, true))
+      t.falsy(single_res.stdout:find("[issue]", 1, true))
+      t.falsy(single_res.stdout:find("(id:", 1, true))
 
       local ids_res, ids_value = run_cli(t, {
         "export", "--repo", repo.dir, "--ids", " " .. id1 .. " , " .. id2, "--json",

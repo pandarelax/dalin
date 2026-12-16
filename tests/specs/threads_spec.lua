@@ -280,7 +280,7 @@ return {
     end,
   },
   {
-    name = "prompt export formats single/range/file anchors, authors, suggestions, and reports",
+    name = "prompt export is token-efficient, grouped by file, and replacement-only",
     run = function(t)
       local s = session()
       local single = threads.add(s, {
@@ -289,48 +289,81 @@ return {
         type = "issue",
         actor = { name = "alice", kind = "human" },
       })
+      threads.add_report(s, single.id, { state = "addressed", body = "done" })
+      threads.set_resolution(s, single.id, "resolved")
       local range = threads.add(s, {
-        anchor = anchor("src/a.lua", 10, 12, { "line ten", "line eleven", "line twelve" }),
+        anchor = anchor("src/r.lua", 10, 12, { "line ten", "line eleven", "line twelve" }),
         body = "range note",
       })
       local file = threads.add(s, {
-        anchor = anchor("src/b.lua", nil, nil, {}, true),
+        anchor = anchor("src/f.lua", nil, nil, {}, true),
         body = "file note",
       })
-      local multi = threads.add(s, {
-        anchor = anchor("src/c.lua", 3, 3, {}),
+      local grouped_line = threads.add(s, {
+        anchor = anchor("src/group.lua", 10, 10, {}),
+        body = "first group",
+        actor = { name = "alice", kind = "human" },
+      })
+      local grouped_range = threads.add(s, {
+        anchor = anchor("src/group.lua", 20, 22, {}),
+        body = "second group",
+        actor = { name = "bob", kind = "human" },
+      })
+      local grouped_file = threads.add(s, {
+        anchor = anchor("src/group.lua", nil, nil, {}, true),
+        body = "file group",
+      })
+      local replied = threads.add(s, {
+        anchor = anchor("src/m.lua", 3, 3, {}),
         body = "first comment",
         actor = { name = "alice", kind = "human" },
-        suggestion = threads.make_suggestion({ "old line" }, { "new line" }),
       })
-      threads.reply(s, multi.id, { body = "second comment", actor = { name = "bob", kind = "human" } })
-      threads.add_report(s, single.id, { state = "addressed", body = "done" })
-      threads.set_resolution(s, single.id, "resolved")
+      threads.reply(s, replied.id, { body = "second comment", actor = { name = "bob", kind = "human" } })
+      local suggestion = threads.add(s, {
+        anchor = anchor("src/s.lua", 5, 5, {}),
+        body = "replace this",
+        suggestion = threads.make_suggestion({ "old line" }, { "new1", "new2" }),
+      })
+      local wide = threads.add(s, {
+        anchor = anchor("src/w.lua", 8, 8, {}),
+        body = "",
+        suggestion = threads.make_suggestion({ "old" }, { "a", "```lua", "b" }),
+      })
 
       local single_prompt = export.to_prompt(export.build(s, { ids = { single.id } }))
-      t.match(single_prompt, "@src/a%.lua:10 %[issue%] %(id: " .. single.id .. "%) %[resolved%]")
-      t.match(single_prompt, "^@src/a%.lua:10")
+      t.eq(single_prompt, "@src/a.lua:10\nfix this")
       t.falsy(single_prompt:find(":10%-10", 1, true), "single-line ranges have no -10")
-      t.match(single_prompt, "> local x = 1")
-      t.match(single_prompt, "fix this")
-      t.falsy(single_prompt:find("**alice**", 1, true), "single comment omits author")
-      t.match(single_prompt, "Report %(addressed%): done")
 
       local range_prompt = export.to_prompt(export.build(s, { ids = { range.id } }))
-      t.match(range_prompt, "@src/a%.lua:10%-12")
+      t.eq(range_prompt, "@src/r.lua:10-12\nrange note")
       local file_prompt = export.to_prompt(export.build(s, { ids = { file.id } }))
-      t.match(file_prompt, "@src/b%.lua %[issue%]")
-      t.falsy(file_prompt:find("%> ", 1, true), "file threads omit quoted snippet")
+      t.eq(file_prompt, "@src/f.lua\nfile note")
 
-      local multi_prompt = export.to_prompt(export.build(s, { ids = { multi.id } }))
-      t.match(multi_prompt, "%*%*alice%*%*: first comment")
-      t.match(multi_prompt, "%*%*bob%*%*: second comment")
-      t.match(multi_prompt, "```diff")
-      t.match(multi_prompt, "%- old line")
-      t.match(multi_prompt, "%+ new line")
+      local group_prompt = export.to_prompt(export.build(s, {
+        ids = { grouped_range.id, grouped_file.id, grouped_line.id },
+      }))
+      t.eq(group_prompt, "@src/group.lua\nL10: first group\nL20-22: second group\nfile group")
+
+      local replied_prompt = export.to_prompt(export.build(s, { ids = { replied.id } }))
+      t.eq(replied_prompt, "@src/m.lua:3\nfirst comment\nsecond comment")
+
+      local suggestion_prompt = export.to_prompt(export.build(s, { ids = { suggestion.id } }))
+      t.eq(suggestion_prompt, "@src/s.lua:5\nreplace this\nReplace with:\n```\nnew1\nnew2\n```")
+      t.falsy(suggestion_prompt:find("old line", 1, true), "replacement-only suggestion omits original lines")
+      local wide_prompt = export.to_prompt(export.build(s, { ids = { wide.id } }))
+      t.eq(wide_prompt, "@src/w.lua:8\nReplace with:\n````\na\n```lua\nb\n````")
+
+      for _, prompt in ipairs({ single_prompt, range_prompt, file_prompt, group_prompt, replied_prompt }) do
+        for _, noise in ipairs({
+          "[issue]", "(id:", "> ", "**alice**", "**bob**", "alice", "bob",
+          "Report", "done", "[edited]", "[resolved]",
+        }) do
+          t.falsy(prompt:find(noise, 1, true), "prompt must not contain " .. noise)
+        end
+      end
 
       local all_prompt = export.to_prompt(export.build(s, { resolution = "all" }))
-      t.truthy(all_prompt:find("\n\n@src/", 1, true), "threads separated by one blank line")
+      t.truthy(all_prompt:find("\n\n@src/", 1, true), "file groups separated by one blank line")
       t.eq(export.to_prompt({ threads = {} }), "")
     end,
   },

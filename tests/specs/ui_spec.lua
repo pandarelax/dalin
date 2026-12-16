@@ -396,10 +396,8 @@ return {
       t.eq(result.format, "prompt")
       local text = vim.fn.getreg("+")
       t.eq(text, result.text)
-      t.match(text, "@src/app%.lua:2 %[issue%]")
-      t.match(text, "@src/app%.lua:5%-6 %[issue%]")
-      t.match(text, "first comment")
-      t.match(text, "second comment")
+      t.eq(text, "@src/app.lua\nL2: first comment\nL5-6: second comment")
+      t.falsy(text:find("[issue]", 1, true))
       t.falsy(text:find("# Review feedback", 1, true))
       t.falsy(text:find(":2%-2", 1, true))
 
@@ -409,15 +407,13 @@ return {
       t.falsy(current_err)
       t.eq(current.envelope.count, 1)
       t.eq(current.envelope.threads[1].id, fx.second.id)
-      t.match(vim.fn.getreg("+"), "second comment")
-      t.falsy(vim.fn.getreg("+"):find("first comment", 1, true))
+      t.eq(vim.fn.getreg("+"), "@src/app.lua:5-6\nsecond comment")
 
       local single, single_err = commands.dispatch("export --id " .. fx.first.id)
       t.falsy(single_err)
       t.eq(single.envelope.count, 1)
       t.eq(single.envelope.threads[1].id, fx.first.id)
-      t.match(vim.fn.getreg("+"), "first comment")
-      t.falsy(vim.fn.getreg("+"):find("second comment", 1, true))
+      t.eq(vim.fn.getreg("+"), "@src/app.lua:2\nfirst comment")
 
       local selected, selected_err = commands.dispatch(
         "export --ids " .. fx.second.id .. "," .. fx.first.id
@@ -426,6 +422,8 @@ return {
       t.eq(selected.envelope.count, 2)
       local ids = vim.tbl_map(function(thread) return thread.id end, selected.envelope.threads)
       t.eq(ids, { fx.first.id, fx.second.id })
+      t.eq(selected.text, "@src/app.lua\nL2: first comment\nL5-6: second comment")
+      t.eq(vim.fn.getreg("+"), selected.text)
 
       local _, resolve_err = commands.dispatch("resolve --id " .. fx.first.id)
       t.falsy(resolve_err)
@@ -458,8 +456,7 @@ return {
       t.eq(result.target, "sidekick")
       t.truthy(sent)
       t.eq(sent.msg, result.text)
-      t.match(sent.msg, "first comment")
-      t.match(sent.msg, "second comment")
+      t.eq(sent.msg, "@src/app.lua\nL2: first comment\nL5-6: second comment")
 
       sent = nil
       vim.fn.setreg("+", "keep")
@@ -505,8 +502,7 @@ return {
       captured_config.confirm(confirm_picker, nil)
       t.eq(confirm_picker.closed, true)
       local reg = vim.fn.getreg("+")
-      t.match(reg, "second comment")
-      t.match(reg, "first comment")
+      t.eq(reg, "@src/app.lua\nL2: first comment\nL5-6: second comment")
       t.falsy(reg:find("sentinel", 1, true))
 
       package.loaded["snacks"] = nil
@@ -535,8 +531,7 @@ return {
       press("<CR>")
       t.falsy(vim.api.nvim_buf_is_valid(sel_buf))
       reg = vim.fn.getreg("+")
-      t.match(reg, "second comment")
-      t.falsy(reg:find("first comment", 1, true))
+      t.eq(reg, "@src/app.lua:5-6\nsecond comment")
 
       vim.fn.setreg("+", "sentinel")
       local fallback_result, fallback_err = commands.dispatch("export --select --prompt")
@@ -546,8 +541,7 @@ return {
       press("<CR>")
       t.falsy(vim.api.nvim_buf_is_valid(fallback_buf))
       reg = vim.fn.getreg("+")
-      t.match(reg, "first comment")
-      t.falsy(reg:find("second comment", 1, true))
+      t.eq(reg, "@src/app.lua:2\nfirst comment")
       reset_review_export_state()
     end,
   },
@@ -575,8 +569,11 @@ return {
       t.truthy(find_result.items)
       t.truthy(captured_config.win and captured_config.win.input and captured_config.win.input.keys)
       local keys = captured_config.win.input.keys
-      t.truthy(keys["<c-y>"])
-      t.truthy(keys["<a-a>"])
+      t.eq(keys["<c-y>"][1], "efiew_copy")
+      t.eq(keys["<c-y>"].mode, { "n", "i" })
+      t.eq(keys["<a-a>"][1], "efiew_send")
+      t.truthy(captured_config.actions.efiew_copy)
+      t.truthy(captured_config.actions.efiew_send)
 
       local sent
       package.loaded["sidekick.cli"] = { send = function(opts) sent = opts end }
@@ -586,22 +583,30 @@ return {
         selected = function() return { captured_config.items[1], captured_config.items[2] } end,
       }
       copy_picker.close = function(self) self.closed = true end
-      keys["<c-y>"](copy_picker)
+      captured_config.actions.efiew_copy(copy_picker, nil)
       t.eq(copy_picker.closed, true)
       local reg = vim.fn.getreg("+")
-      t.match(reg, "first comment")
-      t.match(reg, "second comment")
+      t.eq(reg, "@src/app.lua\nL2: first comment\nL5-6: second comment")
 
       local send_picker = {
         closed = false,
         selected = function() return { captured_config.items[1], captured_config.items[2] } end,
       }
       send_picker.close = function(self) self.closed = true end
-      keys["<a-a>"](send_picker)
+      captured_config.actions.efiew_send(send_picker, nil)
       t.eq(send_picker.closed, true)
       t.truthy(sent)
-      t.match(sent.msg, "first comment")
-      t.match(sent.msg, "second comment")
+      t.eq(sent.msg, "@src/app.lua\nL2: first comment\nL5-6: second comment")
+
+      local fallback_picker = {
+        closed = false,
+        selected = function() return {} end,
+      }
+      fallback_picker.close = function(self) self.closed = true end
+      vim.fn.setreg("+", "sentinel")
+      captured_config.actions.efiew_copy(fallback_picker, captured_config.items[1])
+      t.eq(fallback_picker.closed, true)
+      t.eq(vim.fn.getreg("+"), "@src/app.lua:2\nfirst comment")
       reset_review_export_state()
     end,
   },
@@ -620,15 +625,13 @@ return {
       vim.fn.setreg("+", "sentinel")
       press("y")
       local reg = vim.fn.getreg("+")
-      t.match(reg, "first comment")
-      t.falsy(reg:find("second comment", 1, true))
+      t.eq(reg, "@src/app.lua:2\nfirst comment")
 
       local sent
       package.loaded["sidekick.cli"] = { send = function(opts) sent = opts end }
       press("S")
       t.truthy(sent)
-      t.match(sent.msg, "first comment")
-      t.falsy(sent.msg:find("second comment", 1, true))
+      t.eq(sent.msg, "@src/app.lua:2\nfirst comment")
       reset_review_export_state()
     end,
   },
