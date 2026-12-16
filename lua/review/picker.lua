@@ -10,28 +10,47 @@ local function author_name(comment)
   return "author"
 end
 
-local function thread_location(thread)
+local function resolved_location(thread)
   local anchor = thread.anchor or {}
   local current = anchor.current or {}
   local original = anchor.original or {}
   local path = current.path or original.path or "?"
-  if anchor.scope == "file" then return path, nil end
-  local line = current.start_line or original.start_line
-  if type(line) == "number" then return path, line end
-  return path, nil
+  if anchor.scope == "file" then return path, nil, nil end
+  local start_line = original.start_line
+  local end_line = original.end_line or start_line
+  if current.start_line and (current.state == "exact" or current.state == "mapped") then
+    start_line, end_line = current.start_line, current.end_line or current.start_line
+  end
+  if type(start_line) ~= "number" then return path, nil, nil end
+  return path, start_line, end_line or start_line
+end
+
+local function thread_location(thread)
+  local path, start_line = resolved_location(thread)
+  return path, start_line
+end
+
+local function location_text(thread)
+  local path, start_line, end_line = resolved_location(thread)
+  if not start_line then return "@" .. path end
+  if start_line == end_line then return ("@%s:%d"):format(path, start_line) end
+  return ("@%s:%d-%d"):format(path, start_line, end_line)
 end
 
 local function comment_preview(thread)
-  local parts = {}
+  local parts = { location_text(thread) }
   for _, comment in ipairs(thread.comments or {}) do
-    parts[#parts + 1] = ("**%s**\n%s"):format(author_name(comment), comment.body or "")
+    local block = { ("**%s**"):format(author_name(comment)) }
+    local body = type(comment.body) == "string" and comment.body or ""
+    if body ~= "" then block[#block + 1] = body end
     if comment.suggestion then
       local lines = { "```diff" }
       for _, line in ipairs(comment.suggestion.original_lines or {}) do lines[#lines + 1] = "- " .. line end
       for _, line in ipairs(comment.suggestion.replacement_lines or {}) do lines[#lines + 1] = "+ " .. line end
       lines[#lines + 1] = "```"
-      parts[#parts + 1] = table.concat(lines, "\n")
+      block[#block + 1] = table.concat(lines, "\n")
     end
+    parts[#parts + 1] = table.concat(block, "\n")
   end
   return table.concat(parts, "\n\n")
 end
@@ -75,6 +94,7 @@ function M.select(items, opts, on_select)
       local config = {
         title = opts.title or "Review threads",
         items = items,
+        preview = opts.preview or "preview",
         format = format_item,
         confirm = function(p, item)
           if p and p.close then pcall(p.close, p) end
@@ -132,6 +152,7 @@ function M.pick_many(items, opts, on_select)
       picker = snacks.picker.pick({
         title = opts.title or "Select threads (<Tab> mark, <CR> confirm)",
         items = items,
+        preview = opts.preview or "preview",
         format = format_item,
         confirm = function(p, item)
           local selected = (p and type(p.selected) == "function") and p:selected({ fallback = true }) or {}

@@ -22,10 +22,17 @@ local function comment_lines(thread, lines)
     map[#lines] = comment.id
     for _, line in ipairs(vim.split(comment.body or "", "\n", { plain = true })) do
       lines[#lines + 1] = line
+      map[#lines] = comment.id
     end
     if comment.suggestion then
-      for _, line in ipairs(comment.suggestion.original_lines or {}) do lines[#lines + 1] = "- " .. line end
-      for _, line in ipairs(comment.suggestion.replacement_lines or {}) do lines[#lines + 1] = "+ " .. line end
+      for _, line in ipairs(comment.suggestion.original_lines or {}) do
+        lines[#lines + 1] = "- " .. line
+        map[#lines] = comment.id
+      end
+      for _, line in ipairs(comment.suggestion.replacement_lines or {}) do
+        lines[#lines + 1] = "+ " .. line
+        map[#lines] = comment.id
+      end
     end
     lines[#lines + 1] = ""
   end
@@ -110,6 +117,30 @@ end
 function M.refresh(bufnr, thread)
   if not M.is_thread(bufnr) then return nil, "not a thread buffer" end
   refresh(bufnr, thread)
+  return true, nil
+end
+
+function M.current_thread(bufnr)
+  local info = state[bufnr or vim.api.nvim_get_current_buf()]
+  return info and info.thread or nil
+end
+
+function M.current_comment_id(bufnr)
+  local info = state[bufnr or vim.api.nvim_get_current_buf()]
+  if not info or not info.win or not vim.api.nvim_win_is_valid(info.win) then return nil end
+  if vim.api.nvim_get_current_win() ~= info.win then return nil end
+  local row = vim.api.nvim_win_get_cursor(info.win)[1]
+  return info.comment_lines and info.comment_lines[row] or nil
+end
+
+function M.refresh_by_thread_id(thread)
+  if type(thread) ~= "table" or not thread.id then return nil, "thread is required" end
+  for _, bufnr in ipairs(vim.tbl_keys(state)) do
+    local info = state[bufnr]
+    if info and info.thread and info.thread.id == thread.id then
+      if thread.deleted_at ~= nil then close(bufnr) else refresh(bufnr, thread) end
+    end
+  end
   return true, nil
 end
 

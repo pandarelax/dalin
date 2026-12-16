@@ -24,6 +24,7 @@ require("review").setup({
     picker = "native",             -- native | snacks
   },
   actor = { name = "reviewer", kind = "human" },
+  export = { target = "clipboard", format = "prompt" }, -- clipboard|sidekick; prompt|md|json
   context_lines = 3,
   max_render_lines = 20000,
 })
@@ -43,19 +44,44 @@ autocmds, namespaces, windows, jobs, or network calls until an action runs.
 :Review suggest                 " suggest a code replacement
 :Review apply --id <thread-id>  " guarded apply (native u undo)
 :Review thread                  " open thread split at cursor
+:Review edit                    " edit focused comment in composer
+:Review edit --id <id> --body "inline update"
+:Review close                   " resolve/delete current, selected, or all
+:Review resolve --select        " batch resolve selected threads
+:Review delete --all            " batch delete all open threads
 :Review find                    " picker over open threads
 :Review next                    " / :Review prev
 :Review diff                    " builtin unified diff viewer
 :Review reviewed                " toggle reviewed mark for current file
 :Review refresh                 " re-resolve anchors against current files
-:Review export --json --out review.json
+:Review export                  " copy compact prompt for open threads to clipboard
+:Review export --current        " export thread at cursor
+:Review export --select         " multi-select threads, then export
+:Review export --all --out review.md
 :Review stop
 ```
 
+Export scopes are single (`--current`, `--id <tid>`, or `y`/`S` in a thread
+split), selected (`--select`, `--ids t1,t2`, or `<Tab>` then `<c-y>`/`<a-a>` in
+`:Review find`; `<c-x>`/`<c-d>` resolve/delete marked threads), and all
+(`:Review export [--all] [--path <file>]`). Without
+`--out`, export delivers to `clipboard` (default) or `sidekick` (`--to sidekick`);
+`--out <path>` writes atomically to a file. Formats are `prompt` (compact agent
+prompt, default), `md`, and `json`. Prompt output groups comments by file under
+`@path` with `L<line>:` prefixes, omits source quotes/tags/metadata, and emits
+replacement-only suggestion fences.
+
 Thread splits support `r` reply, `e` edit, `x` resolve/reopen, `a` apply,
-`d` delete, `g` jump, `q` close, `?` help. The composer uses `<C-s>` to save and
+`y` copy, `S` send to Sidekick, `d` delete, `g` jump, `q` close, `?` help. The composer uses `<C-s>` to save and
 normal `q` / `<Esc>` to close (prompting when modified). The diff viewer supports
 `]h`/`[h`, `c` comment, `s` suggest, `<CR>` jump, `q` close.
+
+Example keymaps:
+
+```lua
+vim.keymap.set("n", "<leader>rx", "<cmd>Review close<cr>", { desc = "efiew close/remove comments" })
+vim.keymap.set("n", "<leader>re", "<cmd>Review edit<cr>", { desc = "efiew edit focused comment" })
+```
 
 ### Agent hand-off
 
@@ -72,12 +98,28 @@ bin/review-notes reply --repo . --id <thread-id> --body-file - < note.md
 bin/review-notes report --repo . --id <thread-id> --state addressed --body "Done"
 bin/review-notes export --repo . --json --all
 bin/review-notes export --repo . --md --all --out feedback.md
+bin/review-notes export --repo . --prompt --id <thread-id>
+bin/review-notes export --repo . --prompt --ids <t1>,<t2>
 ```
 
 `report` records `addressed`, `needs_clarification`, or `declined` evidence and
-never auto-resolves a thread. CLI output is JSON on stdout (or Markdown with
-`export --md`); errors are `{"ok":false,"error":"..."}` on stderr with exit 1, or
-exit 2 for usage/flag errors.
+never auto-resolves a thread. CLI export defaults to `--json` and supports
+`--md` and `--prompt` plus `--id` / `--ids`. Output is JSON on stdout (or raw
+Markdown/prompt without `--out`); errors are `{"ok":false,"error":"..."}` on
+stderr with exit 1, or exit 2 for usage/flag errors.
+
+### Sidekick integration
+
+`sidekick.nvim` is optional and lazy-loaded only when an export targets it:
+
+```lua
+require("review").setup({ export = { target = "sidekick", format = "prompt" } })
+-- or per command: :Review export --to sidekick
+```
+
+You can also bind `{review}` in your own Sidekick prompt templates using the
+public helper `require("review.export").prompt({ all = true })` (or
+`{ current = true }`, `{ id = "t_..." }`, `{ ids = { ... } }`).
 
 ### GitHub PR review
 
@@ -96,7 +138,7 @@ batches, file comments, replies, edits, and resolve/unresolve operations; the
 preview split uses `Space` to toggle, `a`/`n` select all/none, `<CR>`/`s`
 submit, and `q` cancel.
 
-## `:Review` actions (25 + aliases `disable` -> `stop`, `threads` -> `find`)
+## `:Review` actions (27 + aliases `disable` -> `stop`, `threads` -> `find`)
 
 | Action | Flags | Purpose |
 | --- | --- | --- |
@@ -109,17 +151,19 @@ submit, and `q` cancel.
 | `apply` | `--id <str>` | Apply a suggestion to the buffer |
 | `thread` | `--id <str>` | Open thread at cursor |
 | `reply` | `--id <str> --body <str>` | Reply to thread |
-| `resolve` | `--id <str>` | Resolve thread |
+| `edit` | `--id <str> --body <str>` | Edit focused comment |
+| `resolve` | `--id <str> --select --all` | Resolve thread(s) |
 | `reopen` | `--id <str>` | Reopen thread |
-| `delete` | `--id <str>` | Soft-delete thread |
-| `undo` | | Undo last thread deletion |
+| `delete` | `--id <str> --select --all` | Soft-delete thread(s) |
+| `close` | | Popup to resolve or delete threads |
+| `undo` | | Undo last thread deletion (or batch) |
 | `find` | `--all --resolved --addressed` | Pick threads (`threads`) |
 | `next` / `prev` | `--all` | Navigate threads in path/line/id order |
 | `diff` | `--base <ref> --staged` | Open builtin unified diff viewer |
 | `refresh` | | Re-resolve thread anchors |
 | `reviewed` | | Toggle reviewed mark for current file |
 | `toggle` | `<preview\|signs\|resolved>` | Toggle preview mode/signs/resolved visibility |
-| `export` | `--json --md --out <path> --all --path <p>` | Export feedback |
+| `export` | `--prompt --json --md --out <path> --all --path <p> --current --select --id <tid> --ids <t1,t2> --to clipboard\|sidekick` | Export feedback (single, selected, or all) |
 | `help` | | Show command list |
 | `pr` | `--cached --remote <name>` | Open a GitHub PR (`<number\|url>`) |
 | `import` | | Import updates for active PR session |

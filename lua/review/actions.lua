@@ -95,6 +95,12 @@ local function with_target_thread(ctx, cmd, fn)
     if not thread then return nil, "thread not found: " .. tostring(cmd.flags.id) end
     return fn(thread)
   end
+  local open_thread = require("review.ui.thread").current_thread(vim.api.nvim_get_current_buf())
+  if open_thread then
+    local fresh = threads.find(session, open_thread.id)
+    if not fresh then return nil, "thread not found" end
+    return fn(fresh)
+  end
   local rel, rel_err = buffer_rel(ctx)
   if not rel then return nil, rel_err end
   local line = vim.api.nvim_win_get_cursor(0)[1]
@@ -207,6 +213,65 @@ local function export_items(ctx, selected, opts)
   if not fresh then return nil, read_err end
   opts = vim.tbl_extend("force", { ids = ids }, opts or {})
   return export_threads(ctx, fresh, opts)
+end
+
+local function apply_thread_batch(ctx, mutator)
+  local saved, result, err = store.update_session(ctx.store_root, ctx.session_id, function(doc)
+    local value, merr = mutator(doc)
+    if merr then return nil, merr end
+    return value
+  end)
+  if not saved then return nil, err end
+  local ui_thread = require("review.ui.thread")
+  for _, thread in ipairs(result or {}) do ui_thread.refresh_by_thread_id(thread) end
+  require("review").render_all()
+  return result, nil
+end
+
+local function resolve_ids(ctx, thread_ids, resolution, verb)
+  local updated, err = apply_thread_batch(ctx, function(doc)
+    return threads.set_resolution_many(doc, thread_ids, resolution)
+  end)
+  if not updated then return nil, err end
+  local action = verb or "resolved"
+  notify(#updated == 1 and action or ("%s %d threads"):format(action, #updated))
+  return updated, nil
+end
+
+local function delete_ids(ctx, thread_ids)
+  local deleted, err = apply_thread_batch(ctx, function(doc)
+    return threads.delete_many(doc, thread_ids)
+  end)
+  if not deleted then return nil, err end
+  notify(#deleted == 1 and "deleted" or ("deleted %d threads (undo with :Review undo)"):format(#deleted))
+  return deleted, nil
+end
+
+local function selected_ids(selected)
+  local ids = {}
+  for _, item in ipairs(selected or {}) do
+    local id = item.id or (item.thread and item.thread.id)
+    if id then ids[#ids + 1] = id end
+  end
+  return ids
+end
+
+local function pick_threads_for_action(ctx, title, fn)
+  local session, read_err = load_session(ctx)
+  if not session then return nil, read_err end
+  local list = threads.list(session, { resolution = "open" })
+  if #list == 0 then
+    notify("no open threads")
+    return { threads = {} }, nil
+  end
+  local items = vim.tbl_map(function(thread) return picker.format_thread_item(thread, ctx.repo_root) end, list)
+  local handle = picker.pick_many(items, { picker = ctx.config.ui.picker, title = title }, function(selected)
+    local ids = selected_ids(selected)
+    if #ids == 0 then return end
+    local _, action_err = fn(ids)
+    if action_err then notify(action_err, vim.log.levels.ERROR) end
+  end)
+  return { items = items, bufnr = handle }, nil
 end
 
 local function open_thread_ui(ctx, thread)
@@ -562,17 +627,60 @@ local function resolution_action(cmd, resolution, message)
       return updated
     end)
     if not result then return nil, action_err end
+    require("review.ui.thread").refresh_by_thread_id(result.thread or result)
     notify(message)
     return result, nil
   end)
 end
 
-handlers.resolve = function(cmd) return resolution_action(cmd, "resolved", "resolved") end
+local function has_conflicting_scope(flags)
+  local count = (flags.id and 1 or 0) + (flags.select and 1 or 0) + (flags.all and 1 or 0)
+  if count > 1 then return "provide only one of --id, --select, or --all" end
+  return nil
+end
+
+handlers.resolve = function(cmd)
+  local ctx, err = active_context()
+  if not ctx then return nil, err end
+  local conflict = has_conflicting_scope(cmd.flags)
+  if conflict then return nil, conflict end
+  if cmd.flags.select then
+    return pick_threads_for_action(ctx, "Resolve threads", function(ids)
+      return resolve_ids(ctx, ids, "resolved", "resolved")
+    end)
+  end
+  if cmd.flags.all then
+    local session, read_err = load_session(ctx)
+    if not session then return nil, read_err end
+    local list = threads.list(session, { resolution = "open" })
+    if #list == 0 then
+      notify("no open threads")
+      return { threads = {} }, nil
+    end
+    return resolve_ids(ctx, vim.tbl_map(function(thread) return thread.id end, list), "resolved", "resolved")
+  end
+  return resolution_action(cmd, "resolved", "resolved")
+end
 handlers.reopen = function(cmd) return resolution_action(cmd, "open", "reopened") end
 
 handlers["delete"] = function(cmd)
   local ctx, err = active_context()
   if not ctx then return nil, err end
+  local conflict = has_conflicting_scope(cmd.flags)
+  if conflict then return nil, conflict end
+  if cmd.flags.select then
+    return pick_threads_for_action(ctx, "Delete threads", function(ids) return delete_ids(ctx, ids) end)
+  end
+  if cmd.flags.all then
+    local session, read_err = load_session(ctx)
+    if not session then return nil, read_err end
+    local list = threads.list(session, { resolution = "open" })
+    if #list == 0 then
+      notify("no open threads")
+      return { threads = {} }, nil
+    end
+    return delete_ids(ctx, vim.tbl_map(function(thread) return thread.id end, list))
+  end
   return with_target_thread(ctx, cmd, function(thread)
     local result, action_err = mutate_thread(ctx, thread.id, function(doc)
       local deleted, del_err = threads.delete(doc, thread.id)
@@ -580,9 +688,102 @@ handlers["delete"] = function(cmd)
       return deleted
     end)
     if not result then return nil, action_err end
+    require("review.ui.thread").refresh_by_thread_id(result.thread or result)
     notify("deleted")
     return result, nil
   end)
+end
+
+handlers.edit = function(cmd)
+  local ctx, err = active_context()
+  if not ctx then return nil, err end
+  return with_target_thread(ctx, cmd, function(thread)
+    local ui_thread = require("review.ui.thread")
+    local target
+    local comment_id = ui_thread.current_comment_id()
+    if comment_id then
+      for _, comment in ipairs(thread.comments or {}) do
+        if comment.id == comment_id and not comment.deleted_at then target = comment break end
+      end
+    end
+    if not target then
+      for index = #(thread.comments or {}), 1, -1 do
+        local comment = thread.comments[index]
+        if not comment.deleted_at then target = comment break end
+      end
+    end
+    if not target then return nil, "no comment to edit" end
+    local function save(body)
+      local result, save_err = mutate_thread(ctx, thread.id, function(doc)
+        return threads.edit_comment(doc, target.id, body)
+      end)
+      if not result then return nil, save_err end
+      ui_thread.refresh_by_thread_id(result.thread or result)
+      notify("comment updated")
+      return result, nil
+    end
+    if cmd.flags.body ~= nil then return save(cmd.flags.body) end
+    local _, _, open_err = require("review.ui.composer").open({
+      title = "Edit comment", placeholder = "Edit comment…", body = target.body or "",
+      on_submit = function(body)
+        local _, save_err = save(body)
+        if save_err then return nil, save_err end
+        return true, nil
+      end,
+    })
+    if open_err then return nil, open_err end
+    return true, nil
+  end)
+end
+
+handlers.close = function(_)
+  local ctx, err = active_context()
+  if not ctx then return nil, err end
+  local session, read_err = load_session(ctx)
+  if not session then return nil, read_err end
+  local open_threads = threads.list(session, { resolution = "open" })
+  if #open_threads == 0 then
+    notify("no open threads")
+    return { items = {} }, nil
+  end
+  local ui_thread = require("review.ui.thread")
+  local focused = ui_thread.current_thread(vim.api.nvim_get_current_buf()) ~= nil
+  if not focused then
+    local rel = buffer_rel(ctx)
+    if rel then
+      local line = vim.api.nvim_win_get_cursor(0)[1]
+      focused = #threads.at_location(session, rel, line) > 0
+    end
+  end
+  local choices = {}
+  if focused then
+    choices[#choices + 1] = { id = "resolve_current", label = "Resolve current thread" }
+    choices[#choices + 1] = { id = "delete_current", label = "Delete current thread" }
+  end
+  choices[#choices + 1] = { id = "resolve_selected", label = "Resolve selected threads…" }
+  choices[#choices + 1] = { id = "delete_selected", label = "Delete selected threads…" }
+  choices[#choices + 1] = {
+    id = "resolve_all", label = ("Resolve all open threads (%d)"):format(#open_threads),
+  }
+  choices[#choices + 1] = {
+    id = "delete_all", label = ("Delete all open threads (%d)"):format(#open_threads),
+  }
+  vim.ui.select(choices, {
+    prompt = "Close / remove comments",
+    format_item = function(item) return item.label end,
+  }, function(choice)
+    if not choice then return end
+    local routes = {
+      resolve_current = { "resolve", {} }, delete_current = { "delete", {} },
+      resolve_selected = { "resolve", { select = true } }, delete_selected = { "delete", { select = true } },
+      resolve_all = { "resolve", { all = true } }, delete_all = { "delete", { all = true } },
+    }
+    local route = routes[choice.id]
+    if not route then return end
+    local _, action_err = handlers[route[1]]({ flags = route[2] })
+    if action_err then notify(action_err, vim.log.levels.ERROR) end
+  end)
+  return { items = choices }, nil
 end
 
 handlers.undo = function()
@@ -595,7 +796,11 @@ handlers.undo = function()
   end)
   if not saved then return nil, undo_err end
   require("review").render_all()
-  notify("undone")
+  if type(result) == "table" and result.id == nil and #result > 0 then
+    notify(("restored %d threads"):format(#result))
+  else
+    notify("undone")
+  end
   return result, nil
 end
 
@@ -618,9 +823,23 @@ handlers.find = function(cmd)
     local _, export_err = export_items(ctx, selected, { to = target })
     if export_err then notify(export_err, vim.log.levels.ERROR) end
   end
+  local function resolve_selected(selected)
+    local ids = selected_ids(selected)
+    if #ids == 0 then return end
+    local _, action_err = resolve_ids(ctx, ids, "resolved", "resolved")
+    if action_err then notify(action_err, vim.log.levels.ERROR) end
+  end
+  local function delete_selected(selected)
+    local ids = selected_ids(selected)
+    if #ids == 0 then return end
+    local _, action_err = delete_ids(ctx, ids)
+    if action_err then notify(action_err, vim.log.levels.ERROR) end
+  end
   local key_actions = {
     ["<c-y>"] = { name = "efiew_copy", fn = function(items) export_selected(items, "clipboard") end },
     ["<a-a>"] = { name = "efiew_send", fn = function(items) export_selected(items, "sidekick") end },
+    ["<c-x>"] = { name = "efiew_resolve", fn = function(items) resolve_selected(items) end },
+    ["<c-d>"] = { name = "efiew_delete", fn = function(items) delete_selected(items) end },
   }
   picker.select(items, {
     picker = ctx.config.ui.picker, title = "Review threads", key_actions = key_actions,

@@ -142,4 +142,52 @@ return {
       review.stop()
     end,
   },
+  {
+    name = "close, edit, and batch resolve/delete flags parse and validate",
+    run = function(t)
+      local close, close_err = commands.parse("close")
+      t.falsy(close_err)
+      t.eq(close.action, "close")
+
+      local edit, edit_err = commands.parse('edit --id t_1 --body "updated"')
+      t.falsy(edit_err)
+      t.eq(edit.flags.id, "t_1")
+      t.eq(edit.flags.body, "updated")
+
+      local resolve_select, rs_err = commands.parse("resolve --select")
+      t.falsy(rs_err)
+      t.eq(resolve_select.flags.select, true)
+      local resolve_all, ra_err = commands.parse("resolve --all")
+      t.falsy(ra_err)
+      t.eq(resolve_all.flags.all, true)
+      local delete_select, ds_err = commands.parse("delete --select")
+      t.falsy(ds_err)
+      t.eq(delete_select.flags.select, true)
+      local delete_all, da_err = commands.parse("delete --all")
+      t.falsy(da_err)
+      t.eq(delete_all.flags.all, true)
+
+      for _, bad in ipairs({
+        "close --all",
+        "edit --unknown",
+        "resolve --staged",
+        "delete --file",
+      }) do
+        local _, bad_err = commands.parse(bad)
+        t.truthy(bad_err, bad .. " should be rejected")
+        t.match(bad_err, "unknown flag")
+      end
+
+      local review = require("review")
+      review.stop()
+      local before = t.editor_snapshot()
+      local _, setup_err = review.setup({})
+      t.falsy(setup_err)
+      t.assert_no_editor_resources(before, t.editor_snapshot())
+      local help = commands.help_text()
+      t.match(help, "close")
+      t.match(help, "edit")
+      review.stop()
+    end,
+  },
 }

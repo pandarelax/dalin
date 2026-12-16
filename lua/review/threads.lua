@@ -200,6 +200,45 @@ function M.set_resolution(session, thread_id, resolution)
   touch(session)
   return thread, nil
 end
+function M.set_resolution_many(session, thread_ids, resolution)
+  if resolution ~= "open" and resolution ~= "resolved" then return nil, "resolution must be open or resolved" end
+  if type(thread_ids) ~= "table" or #thread_ids == 0 then return nil, "thread_ids is required" end
+  local now, seen, updated, changed = store.now(), {}, {}, false
+  for _, thread_id in ipairs(thread_ids) do
+    local thread = not seen[thread_id] and M.find(session, thread_id) or nil
+    seen[thread_id] = true
+    if thread and not thread.deleted_at then
+      if thread.resolution ~= resolution then
+        thread.resolution, thread.updated_at, changed = resolution, now, true
+      end
+      updated[#updated + 1] = thread
+    end
+  end
+  if #updated == 0 then return nil, "no matching threads" end
+  if changed then touch(session) end
+  return updated, nil
+end
+function M.delete_many(session, thread_ids)
+  if type(thread_ids) ~= "table" or #thread_ids == 0 then return nil, "thread_ids is required" end
+  local now, seen, deleted_ids, deleted = store.now(), {}, {}, {}
+  for _, thread_id in ipairs(thread_ids) do
+    local thread = not seen[thread_id] and M.find(session, thread_id) or nil
+    seen[thread_id] = true
+    if thread and not thread.deleted_at then
+      thread.deleted_at, thread.updated_at = now, now
+      deleted_ids[#deleted_ids + 1], deleted[#deleted + 1] = thread.id, thread
+    end
+  end
+  if #deleted == 0 then return nil, "no matching threads" end
+  session.undo = session.undo or {}
+  local entry = #deleted_ids == 1
+    and { kind = "delete_thread", thread_id = deleted_ids[1], at = now }
+    or { kind = "delete_threads", thread_ids = deleted_ids, at = now }
+  session.undo[#session.undo + 1] = entry
+  while #session.undo > 50 do table.remove(session.undo, 1) end
+  touch(session)
+  return deleted, nil
+end
 function M.delete(session, thread_id)
   local thread = M.find(session, thread_id)
   if not thread then return nil, "thread not found" end
@@ -226,6 +265,19 @@ function M.undo(session)
     thread.updated_at = store.now()
     touch(session)
     return thread, nil
+  end
+  if entry.kind == "delete_threads" then
+    local restored, now = {}, store.now()
+    for _, thread_id in ipairs(entry.thread_ids or {}) do
+      local thread = M.find(session, thread_id)
+      if thread then
+        thread.deleted_at, thread.updated_at = nil, now
+        restored[#restored + 1] = thread
+      end
+    end
+    if #restored == 0 then return nil, "thread not found" end
+    touch(session)
+    return restored, nil
   end
   touch(session)
   return nil, "unknown undo entry"

@@ -88,6 +88,39 @@ local function setup_export_fixture(t, opts)
   }
 end
 
+local function add_comment_at(fx, line, body)
+  vim.api.nvim_set_current_buf(fx.app_buf)
+  vim.api.nvim_win_set_cursor(0, { line, 0 })
+  local _, err = commands.dispatch('comment --body "' .. body .. '"', { line1 = line, line2 = line })
+  if err then error(err) end
+  local st = fx.review.state()
+  local stored = store.read_session(st.store_root, st.session_id)
+  return stored.threads[#stored.threads]
+end
+
+local function rendered_contains(bufnr, needle)
+  for _, mark in ipairs(extmarks(bufnr)) do
+    local details = mark[4] or {}
+    if details.virt_lines then
+      for _, row in ipairs(details.virt_lines) do
+        for _, chunk in ipairs(row) do
+          if tostring(chunk[1]):find(needle, 1, true) then return true end
+        end
+      end
+    end
+    if details.virt_text then
+      for _, chunk in ipairs(details.virt_text) do
+        if tostring(chunk[1]):find(needle, 1, true) then return true end
+      end
+    end
+  end
+  return false
+end
+
+local function choice_labels(choices)
+  return vim.tbl_map(function(item) return item.label end, choices)
+end
+
 return {
   {
     name = "full interactive local review loop",
@@ -572,8 +605,12 @@ return {
       t.eq(keys["<c-y>"][1], "efiew_copy")
       t.eq(keys["<c-y>"].mode, { "n", "i" })
       t.eq(keys["<a-a>"][1], "efiew_send")
+      t.eq(keys["<c-x>"][1], "efiew_resolve")
+      t.eq(keys["<c-d>"][1], "efiew_delete")
       t.truthy(captured_config.actions.efiew_copy)
       t.truthy(captured_config.actions.efiew_send)
+      t.truthy(captured_config.actions.efiew_resolve)
+      t.truthy(captured_config.actions.efiew_delete)
 
       local sent
       package.loaded["sidekick.cli"] = { send = function(opts) sent = opts end }
@@ -607,6 +644,35 @@ return {
       captured_config.actions.efiew_copy(fallback_picker, captured_config.items[1])
       t.eq(fallback_picker.closed, true)
       t.eq(vim.fn.getreg("+"), "@src/app.lua:2\nfirst comment")
+
+      local resolve_picker = {
+        closed = false,
+        selected = function() return { captured_config.items[1], captured_config.items[2] } end,
+      }
+      resolve_picker.close = function(self) self.closed = true end
+      captured_config.actions.efiew_resolve(resolve_picker, nil)
+      t.eq(resolve_picker.closed, true)
+      local stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      local threads_mod = require("review.threads")
+      t.eq(threads_mod.find(stored, fx.first.id).resolution, "resolved")
+      t.eq(threads_mod.find(stored, fx.second.id).resolution, "resolved")
+
+      local delete_picker = {
+        closed = false,
+        selected = function() return { captured_config.items[1], captured_config.items[2] } end,
+      }
+      delete_picker.close = function(self) self.closed = true end
+      captured_config.actions.efiew_delete(delete_picker, nil)
+      t.eq(delete_picker.closed, true)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.truthy(threads_mod.find(stored, fx.first.id).deleted_at)
+      t.truthy(threads_mod.find(stored, fx.second.id).deleted_at)
+      local restored, undo_err = commands.dispatch("undo")
+      t.falsy(undo_err)
+      t.eq(#restored, 2)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.falsy(threads_mod.find(stored, fx.first.id).deleted_at)
+      t.falsy(threads_mod.find(stored, fx.second.id).deleted_at)
       reset_review_export_state()
     end,
   },
@@ -632,6 +698,392 @@ return {
       press("S")
       t.truthy(sent)
       t.eq(sent.msg, "@src/app.lua:2\nfirst comment")
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "snacks picker preview shows comment markdown for select and pick_many",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "snacks" },
+      })
+      t.truthy(fx.first)
+      local configs = {}
+      package.loaded["snacks"] = {
+        picker = {
+          pick = function(config)
+            configs[#configs + 1] = config
+            local fake = { closed = false }
+            function fake:selected() return config.items end
+            function fake:close() self.closed = true end
+            return fake
+          end,
+        },
+      }
+      local find_result, find_err = commands.dispatch("find")
+      t.falsy(find_err)
+      t.truthy(find_result.items)
+      t.truthy(configs[1])
+      t.eq(configs[1].preview, "preview")
+      t.match(find_result.items[1].preview.text, "^@src/app%.lua:2")
+      t.match(find_result.items[1].preview.text, "first comment")
+      t.falsy(find_result.items[1].preview.text:find("line1", 1, true))
+      t.match(find_result.items[2].preview.text, "second comment")
+
+      local resolve_result, resolve_err = commands.dispatch("resolve --select")
+      t.falsy(resolve_err)
+      t.truthy(resolve_result.bufnr)
+      t.truthy(configs[2])
+      t.eq(configs[2].preview, "preview")
+      t.match(configs[2].title, "Resolve threads")
+
+      local picker_mod = require("review.picker")
+      local suggestion_thread = {
+        id = "t_suggestion",
+        type = "suggestion",
+        anchor = {
+          scope = "line",
+          original = { path = "src/x.lua", start_line = 1, end_line = 1 },
+          current = { path = "src/x.lua", start_line = 1, end_line = 1, state = "exact" },
+        },
+        comments = {
+          {
+            id = "c_suggestion",
+            author = { name = "alice", kind = "human" },
+            body = "",
+            suggestion = { original_lines = { "old" }, replacement_lines = { "new" } },
+          },
+        },
+      }
+      local suggestion_item = picker_mod.format_thread_item(suggestion_thread, fx.repo.dir)
+      t.match(suggestion_item.preview.text, "^@src/x%.lua:1")
+      t.match(suggestion_item.preview.text, "%*%*alice%*%*\n```diff")
+      t.falsy(suggestion_item.preview.text:find("**alice**\n\n", 1, true))
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "close popup offers current, selected, and all actions and resolves current thread",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "virtual_lines", signs = true, picker = "native" },
+      })
+      vim.api.nvim_set_current_buf(fx.app_buf)
+      vim.api.nvim_win_set_cursor(0, { 5, 0 })
+      local original_select = vim.ui.select
+      local captured_choices, captured_prompt
+      vim.ui.select = function(items, opts, on_choice)
+        captured_choices = items
+        captured_prompt = opts and opts.prompt
+        local chosen
+        for _, item in ipairs(items) do
+          if item.label == "Resolve current thread" then chosen = item end
+        end
+        on_choice(chosen)
+      end
+      local result, err = commands.dispatch("close")
+      t.falsy(err)
+      t.truthy(result.items)
+      t.eq(captured_prompt, "Close / remove comments")
+      t.eq(choice_labels(captured_choices), {
+        "Resolve current thread",
+        "Delete current thread",
+        "Resolve selected threads…",
+        "Delete selected threads…",
+        "Resolve all open threads (2)",
+        "Delete all open threads (2)",
+      })
+      local stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      local threads_mod = require("review.threads")
+      t.eq(threads_mod.find(stored, fx.second.id).resolution, "resolved")
+      t.eq(threads_mod.find(stored, fx.first.id).resolution, "open")
+      t.falsy(rendered_contains(fx.app_buf, "second comment"))
+      t.truthy(rendered_contains(fx.app_buf, "first comment"))
+      vim.ui.select = original_select
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "close popup omits current options off comments and deletes selected batch with undo",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "snacks" },
+      })
+      local third = add_comment_at(fx, 8, "third comment")
+      vim.api.nvim_set_current_buf(fx.app_buf)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      local original_select = vim.ui.select
+      local captured_choices, captured_config, fake_picker
+      package.loaded["snacks"] = {
+        picker = {
+          pick = function(config)
+            captured_config = config
+            fake_picker = { closed = false }
+            function fake_picker:selected() return { config.items[1], config.items[3] } end
+            function fake_picker:close() self.closed = true end
+            return fake_picker
+          end,
+        },
+      }
+      vim.ui.select = function(items, opts, on_choice)
+        captured_choices = items
+        local chosen
+        for _, item in ipairs(items) do
+          if item.id == "delete_selected" then chosen = item end
+        end
+        on_choice(chosen)
+      end
+      local result, err = commands.dispatch("close")
+      t.falsy(err)
+      t.truthy(result.items)
+      t.eq(choice_labels(captured_choices), {
+        "Resolve selected threads…",
+        "Delete selected threads…",
+        "Resolve all open threads (3)",
+        "Delete all open threads (3)",
+      })
+      t.truthy(captured_config)
+      t.eq(captured_config.preview, "preview")
+      captured_config.confirm(fake_picker, nil)
+      local stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      local threads_mod = require("review.threads")
+      t.truthy(threads_mod.find(stored, fx.first.id).deleted_at)
+      t.falsy(threads_mod.find(stored, fx.second.id).deleted_at)
+      t.truthy(threads_mod.find(stored, third.id).deleted_at)
+      local restored, undo_err = commands.dispatch("undo")
+      t.falsy(undo_err)
+      t.eq(#restored, 2)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.falsy(threads_mod.find(stored, fx.first.id).deleted_at)
+      t.falsy(threads_mod.find(stored, third.id).deleted_at)
+      vim.ui.select = original_select
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "batch resolve and delete support select, all, native fallback, and reject conflicts",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "native" },
+      })
+      for _, line in ipairs({
+        "resolve --id " .. fx.first.id .. " --all",
+        "resolve --select --all",
+        "delete --id " .. fx.first.id .. " --select",
+        "delete --select --all",
+      }) do
+        local value, err = commands.dispatch(line)
+        t.falsy(value)
+        t.truthy(err)
+        t.match(err, "only one")
+      end
+
+      local result, err = commands.dispatch("resolve --select")
+      t.falsy(err)
+      local sel_buf = result.bufnr
+      t.truthy(sel_buf)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      press("<Space>")
+      press("<CR>")
+      local stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      local threads_mod = require("review.threads")
+      t.eq(threads_mod.find(stored, fx.first.id).resolution, "resolved")
+      t.eq(threads_mod.find(stored, fx.second.id).resolution, "open")
+
+      local deleted, delete_err = commands.dispatch("delete --all")
+      t.falsy(delete_err)
+      t.eq(#deleted, 1)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.truthy(threads_mod.find(stored, fx.second.id).deleted_at)
+      t.falsy(threads_mod.find(stored, fx.first.id).deleted_at)
+      local undone, undo_err = commands.dispatch("undo")
+      t.falsy(undo_err)
+      t.eq(undone.id, fx.second.id)
+
+      result, err = commands.dispatch("delete --select")
+      t.falsy(err)
+      t.truthy(result.bufnr)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      press("<Space>")
+      press("<CR>")
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.truthy(threads_mod.find(stored, fx.second.id).deleted_at)
+      commands.dispatch("undo")
+
+      local resolved, resolve_all_err = commands.dispatch("resolve --all")
+      t.falsy(resolve_all_err)
+      t.eq(#resolved, 1)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.eq(threads_mod.find(stored, fx.second.id).resolution, "resolved")
+      local none, none_err = commands.dispatch("resolve --all")
+      t.falsy(none_err)
+      t.eq(#none.threads, 0)
+
+      local sfx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "snacks" },
+      })
+      local captured, fake
+      package.loaded["snacks"] = {
+        picker = {
+          pick = function(config)
+            captured = config
+            fake = { closed = false }
+            function fake:selected() return config.items end
+            function fake:close() self.closed = true end
+            return fake
+          end,
+        },
+      }
+      local snacks_resolve, snacks_resolve_err = commands.dispatch("resolve --select")
+      t.falsy(snacks_resolve_err)
+      t.truthy(snacks_resolve.bufnr)
+      t.truthy(captured)
+      t.eq(captured.preview, "preview")
+      captured.confirm(fake, nil)
+      stored = store.read_session(sfx.state.store_root, sfx.state.session_id)
+      t.eq(threads_mod.find(stored, sfx.first.id).resolution, "resolved")
+      t.eq(threads_mod.find(stored, sfx.second.id).resolution, "resolved")
+
+      package.loaded["snacks"] = nil
+      local dfx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "snacks" },
+      })
+      captured, fake = nil, nil
+      package.loaded["snacks"] = {
+        picker = {
+          pick = function(config)
+            captured = config
+            fake = { closed = false }
+            function fake:selected() return config.items end
+            function fake:close() self.closed = true end
+            return fake
+          end,
+        },
+      }
+      local snacks_delete, snacks_delete_err = commands.dispatch("delete --select")
+      t.falsy(snacks_delete_err)
+      t.truthy(snacks_delete.bufnr)
+      t.truthy(captured)
+      captured.confirm(fake, nil)
+      stored = store.read_session(dfx.state.store_root, dfx.state.session_id)
+      t.truthy(threads_mod.find(stored, dfx.first.id).deleted_at)
+      t.truthy(threads_mod.find(stored, dfx.second.id).deleted_at)
+      local restored, batch_undo_err = commands.dispatch("undo")
+      t.falsy(batch_undo_err)
+      t.eq(#restored, 2)
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "edit updates focused comments inline, from thread split, and exact body lines",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "virtual_lines", signs = true, picker = "native" },
+      })
+      vim.api.nvim_set_current_buf(fx.app_buf)
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      local _, edit_err = commands.dispatch("edit")
+      t.falsy(edit_err)
+      local composer_buf = composer_buffer()
+      t.truthy(composer_buf)
+      local composer = require("review.ui.composer")
+      t.eq(composer.body(composer_buf), "first comment")
+      composer.set_body(composer_buf, "updated first comment")
+      composer.save(composer_buf)
+      local stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      local threads_mod = require("review.threads")
+      local first = threads_mod.find(stored, fx.first.id)
+      t.eq(first.comments[1].body, "updated first comment")
+      t.truthy(first.comments[1].edited_at)
+      t.truthy(rendered_contains(fx.app_buf, "updated first comment"))
+
+      vim.api.nvim_set_current_buf(fx.app_buf)
+      vim.api.nvim_win_set_cursor(0, { 5, 0 })
+      local _, inline_err = commands.dispatch(
+        'edit --id ' .. fx.second.id .. ' --body "inline update"'
+      )
+      t.falsy(inline_err)
+      t.falsy(composer_buffer())
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      local second = threads_mod.find(stored, fx.second.id)
+      t.eq(second.comments[1].body, "inline update")
+      t.truthy(second.comments[1].edited_at)
+
+      vim.api.nvim_set_current_buf(fx.app_buf)
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      local _, comment_err = commands.dispatch('comment --body "another thread"', { line1 = 2, line2 = 2 })
+      t.falsy(comment_err)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.eq(#stored.threads, 3)
+      t.eq(threads_mod.find(stored, fx.first.id).comments[1].body, "updated first comment")
+      local found_new = false
+      for _, thread in ipairs(stored.threads) do
+        if thread.comments[1].body == "another thread" then found_new = true end
+      end
+      t.truthy(found_new)
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "thread split edit resolves body lines and commands target the open thread",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "native" },
+      })
+      local _, reply_err = commands.dispatch('reply --id ' .. fx.first.id .. ' --body "first reply"')
+      t.falsy(reply_err)
+      local opened, open_err = commands.dispatch("thread --id " .. fx.first.id)
+      t.falsy(open_err)
+      local thread_buf, thread_win = opened.bufnr, opened.win
+      local lines = vim.api.nvim_buf_get_lines(thread_buf, 0, -1, false)
+      local body_row
+      for index, line in ipairs(lines) do
+        if line == "first comment" then body_row = index break end
+      end
+      t.truthy(body_row)
+      vim.api.nvim_set_current_win(thread_win)
+      vim.api.nvim_win_set_cursor(thread_win, { body_row, 0 })
+      press("e")
+      local edit_buf = composer_buffer()
+      t.truthy(edit_buf)
+      local composer = require("review.ui.composer")
+      t.eq(composer.body(edit_buf), "first comment")
+      composer.set_body(edit_buf, "body-line edit")
+      composer.save(edit_buf)
+      local stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      local threads_mod = require("review.threads")
+      local thread = threads_mod.find(stored, fx.first.id)
+      t.eq(thread.comments[1].body, "body-line edit")
+      t.eq(thread.comments[2].body, "first reply")
+
+      lines = vim.api.nvim_buf_get_lines(thread_buf, 0, -1, false)
+      local edited_row
+      for index, line in ipairs(lines) do
+        if line == "body-line edit" then edited_row = index break end
+      end
+      t.truthy(edited_row)
+      vim.api.nvim_set_current_win(thread_win)
+      vim.api.nvim_win_set_cursor(thread_win, { edited_row, 0 })
+      local _, split_edit_err = commands.dispatch('edit --body "split command edit"')
+      t.falsy(split_edit_err)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      thread = threads_mod.find(stored, fx.first.id)
+      t.eq(thread.comments[1].body, "split command edit")
+      t.eq(thread.comments[2].body, "first reply")
+
+      local _, resolve_err = commands.dispatch("resolve")
+      t.falsy(resolve_err)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.eq(threads_mod.find(stored, fx.first.id).resolution, "resolved")
+      local _, reopen_err = commands.dispatch("reopen")
+      t.falsy(reopen_err)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.eq(threads_mod.find(stored, fx.first.id).resolution, "open")
+      local _, delete_err = commands.dispatch("delete")
+      t.falsy(delete_err)
+      stored = store.read_session(fx.state.store_root, fx.state.session_id)
+      t.truthy(threads_mod.find(stored, fx.first.id).deleted_at)
+      t.falsy(vim.api.nvim_buf_is_valid(thread_buf))
       reset_review_export_state()
     end,
   },

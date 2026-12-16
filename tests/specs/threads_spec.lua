@@ -367,4 +367,46 @@ return {
       t.eq(export.to_prompt({ threads = {} }), "")
     end,
   },
+  {
+    name = "set_resolution_many and delete_many batch updates with single undo",
+    run = function(t)
+      local s = session()
+      local first = threads.add(s, { anchor = anchor("a.lua", 1, 1, {}), body = "first" })
+      local second = threads.add(s, { anchor = anchor("b.lua", 2, 2, {}), body = "second" })
+      local third = threads.add(s, { anchor = anchor("c.lua", 3, 3, {}), body = "third" })
+
+      local revision = s.revision
+      local updated, update_err = threads.set_resolution_many(s, { first.id, second.id, first.id }, "resolved")
+      t.falsy(update_err)
+      t.eq(#updated, 2)
+      t.eq(first.resolution, "resolved")
+      t.eq(second.resolution, "resolved")
+      t.eq(s.revision, revision + 1)
+      local _, bad_res = threads.set_resolution_many(s, { first.id }, "bogus")
+      t.truthy(bad_res)
+      local _, empty_ids = threads.set_resolution_many(s, {}, "resolved")
+      t.truthy(empty_ids)
+      local _, no_match = threads.set_resolution_many(s, { "t_missing" }, "resolved")
+      t.truthy(no_match)
+
+      local deleted, delete_err = threads.delete_many(s, { first.id, second.id, first.id })
+      t.falsy(delete_err)
+      t.eq(#deleted, 2)
+      t.truthy(first.deleted_at)
+      t.truthy(second.deleted_at)
+      t.falsy(third.deleted_at)
+      t.eq(#s.undo, 1)
+      t.eq(s.undo[1].kind, "delete_threads")
+      local remaining = threads.list(s, { resolution = "all" })
+      t.eq(#remaining, 1)
+      t.eq(remaining[1].id, third.id)
+
+      local restored, undo_err = threads.undo(s)
+      t.falsy(undo_err)
+      t.eq(#restored, 2)
+      t.falsy(first.deleted_at)
+      t.falsy(second.deleted_at)
+      t.eq(#threads.list(s, { resolution = "all" }), 3)
+    end,
+  },
 }
