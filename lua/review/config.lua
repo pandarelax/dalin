@@ -4,13 +4,19 @@ local M = {}
 local PREVIEW = { off = true, virtual_text = true, virtual_lines = true }
 local PICKERS = { native = true, snacks = true }
 local KINDS = { human = true, agent = true }
-local TOP = { storage = true, ui = true, actor = true, context_lines = true, max_render_lines = true }
+local EXPORT_TARGETS = { clipboard = true, sidekick = true }
+local EXPORT_FORMATS = { prompt = true, md = true, json = true }
+local TOP = {
+  storage = true, ui = true, actor = true, export = true,
+  context_lines = true, max_render_lines = true,
+}
 
 local function defaults()
   return {
     storage = { root = nil },
     ui = { signs = true, preview = "virtual_lines", picker = "native" },
     actor = { name = "reviewer", kind = "human" },
+    export = { target = "clipboard", format = "prompt" },
     context_lines = 3,
     max_render_lines = 20000,
   }
@@ -44,6 +50,15 @@ local function validate(c)
   if type(c.actor.name) ~= "string" or c.actor.name == "" then return nil, "actor.name must be a non-empty string" end
   if not KINDS[c.actor.kind] then return nil, "actor.kind must be 'human' or 'agent'" end
   err = unknown(c.actor, { name = true, kind = true }, "actor")
+  if err then return nil, err end
+  if type(c.export) ~= "table" then return nil, "export must be a table" end
+  if not EXPORT_TARGETS[c.export.target] then
+    return nil, "export.target must be 'clipboard' or 'sidekick'"
+  end
+  if not EXPORT_FORMATS[c.export.format] then
+    return nil, "export.format must be 'prompt', 'md', or 'json'"
+  end
+  err = unknown(c.export, { target = true, format = true }, "export")
   if err then return nil, err end
   for _, key in ipairs({ "context_lines", "max_render_lines" }) do
     local v = c[key]

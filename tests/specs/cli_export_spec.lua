@@ -158,4 +158,74 @@ return {
       t.eq(bad_state_body.ok, false)
     end,
   },
+  {
+    name = "CLI export supports prompt, single/selected ids, and mutual exclusion errors",
+    run = function(t)
+      local lines = {}
+      for i = 1, 10 do lines[i] = "line" .. i end
+      local repo = t.make_git_repo({ ["src/app.lua"] = table.concat(lines, "\n") .. "\n" })
+      local info = git.discover_sync(repo.dir)
+      local root = store.resolve_root({ repository = info })
+      local session = store.new_session({
+        name = "cli export",
+        source = {
+          kind = "local", root = info.root, checkout_id = info.checkout_id,
+          branch = info.branch, detached = info.detached, content_source = "worktree",
+          base_ref = "HEAD", policy = "direct",
+        },
+      })
+      store.save_session(root, session)
+      store.write_binding(root, info.checkout_id, {
+        session_id = session.id, branch = info.branch, detached = false, root = info.root,
+      })
+
+      local add_one, first = run_cli(t, {
+        "add", "--repo", repo.dir, "--session", session.id, "--path", "src/app.lua",
+        "--start-line", "3", "--end-line", "3", "--type", "issue", "--body", "first cli comment",
+      })
+      t.eq(add_one.code, 0)
+      local add_two, second = run_cli(t, {
+        "add", "--repo", repo.dir, "--session", session.id, "--path", "src/app.lua",
+        "--start-line", "7", "--end-line", "7", "--type", "issue", "--body", "second cli comment",
+      })
+      t.eq(add_two.code, 0)
+      local id1, id2 = first.thread.id, second.thread.id
+
+      local single_res = run_cli(t, {
+        "export", "--repo", repo.dir, "--id", id1, "--prompt",
+      })
+      t.eq(single_res.code, 0)
+      t.match(single_res.stdout, "@src/app%.lua:3 %[issue%]")
+      t.match(single_res.stdout, "first cli comment")
+      t.falsy(single_res.stdout:find("second cli comment", 1, true))
+      t.falsy(single_res.stdout:find(":3%-3", 1, true))
+
+      local ids_res, ids_value = run_cli(t, {
+        "export", "--repo", repo.dir, "--ids", " " .. id1 .. " , " .. id2, "--json",
+      })
+      t.eq(ids_res.code, 0)
+      t.eq(ids_value.schema, "efiew.feedback/2")
+      t.eq(ids_value.count, 2)
+      local exported_ids = vim.tbl_map(function(thread) return thread.id end, ids_value.threads)
+      t.eq(exported_ids, { id1, id2 })
+
+      local both_formats = run_cli(t, {
+        "export", "--repo", repo.dir, "--json", "--prompt",
+      })
+      t.eq(both_formats.code, 2)
+      local both_formats_body = stderr_json(both_formats)
+      t.truthy(both_formats_body)
+      t.eq(both_formats_body.ok, false)
+      t.match(both_formats_body.error, "only one")
+
+      local both_ids = run_cli(t, {
+        "export", "--repo", repo.dir, "--id", id1, "--ids", id2,
+      })
+      t.eq(both_ids.code, 2)
+      local both_ids_body = stderr_json(both_ids)
+      t.truthy(both_ids_body)
+      t.eq(both_ids_body.ok, false)
+      t.truthy(both_ids_body.error:find("not both", 1, true))
+    end,
+  },
 }

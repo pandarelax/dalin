@@ -90,4 +90,56 @@ return {
       review.stop()
     end,
   },
+  {
+    name = "export flags parse, complete targets, and validate config",
+    run = function(t)
+      local parsed, err = commands.parse("export --current --prompt --to sidekick --out out.md")
+      t.falsy(err)
+      t.eq(parsed.flags.current, true)
+      t.eq(parsed.flags.prompt, true)
+      t.eq(parsed.flags.to, "sidekick")
+      t.eq(parsed.flags.out, "out.md")
+
+      local selected, selected_err = commands.parse("export --select --all --path src/a.lua")
+      t.falsy(selected_err)
+      t.eq(selected.flags.select, true)
+      t.eq(selected.flags.all, true)
+      t.eq(selected.flags.path, "src/a.lua")
+
+      local by_id = commands.parse("export --id t_1 --json")
+      t.eq(by_id.flags.id, "t_1")
+      t.eq(by_id.flags.json, true)
+      local by_ids = commands.parse("export --ids t_1,t_2 --md")
+      t.eq(by_ids.flags.ids, "t_1,t_2")
+      t.eq(by_ids.flags.md, true)
+
+      local _, bad_flag = commands.parse("export --bogus")
+      t.truthy(bad_flag)
+      t.match(bad_flag, "unknown flag")
+
+      local function complete(text)
+        return commands.complete(text:match("(%S*)$") or "", text, #text)
+      end
+      t.eq(complete("Review export --to "), { "clipboard", "sidekick" })
+      t.eq(complete("Review export --to cl"), { "clipboard" })
+
+      local review = require("review")
+      review.stop()
+      t.cleanup(function()
+        review.stop()
+        review.setup({ export = { target = "clipboard", format = "prompt" } })
+      end)
+      local _, bad_target = review.setup({ export = { target = "bogus" } })
+      t.truthy(bad_target)
+      t.match(bad_target, "export%.target")
+      local _, bad_format = review.setup({ export = { format = "bogus" } })
+      t.truthy(bad_format)
+      t.match(bad_format, "export%.format")
+      local good, good_err = review.setup({ export = { target = "sidekick", format = "md" } })
+      t.falsy(good_err)
+      t.eq(good.export.target, "sidekick")
+      t.eq(good.export.format, "md")
+      review.stop()
+    end,
+  },
 }

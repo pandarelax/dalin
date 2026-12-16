@@ -5,7 +5,7 @@ local ui_buffer = require("review.ui.buffer")
 local M = {}
 local state = {}
 
-local FOOTER = "r reply · e edit · x resolve/reopen · a apply · d delete · g jump · q close · ? help"
+local FOOTER = "r reply · e edit · x resolve/reopen · a apply · y copy · S send · d delete · g jump · q close · ? help"
 
 local function author_name(comment)
   if type(comment.author) == "table" then return comment.author.name or "author" end
@@ -188,14 +188,14 @@ local function open_edit(bufnr)
   })
 end
 
-local function run_handler(bufnr, name, close_after)
+local function run_handler(bufnr, name, close_after, ...)
   local info = state[bufnr]
   local handler = info.handlers[name]
   if type(handler) ~= "function" then
     vim.notify("efiew: " .. name .. " handler is not available", vim.log.levels.WARN)
     return
   end
-  local ok, result, err = pcall(handler, info.thread)
+  local ok, result, err = pcall(handler, info.thread, ...)
   if not ok then
     vim.notify("efiew: " .. tostring(result), vim.log.levels.ERROR)
     return
@@ -236,6 +236,8 @@ function M.open(thread, opts)
   map("e", function() open_edit(bufnr) end, "efiew edit comment")
   map("x", function() toggle_resolution(bufnr) end, "efiew resolve/reopen")
   map("a", function() run_handler(bufnr, "apply", false) end, "efiew apply suggestion")
+  map("y", function() run_handler(bufnr, "export", false, "clipboard") end, "efiew copy thread")
+  map("S", function() run_handler(bufnr, "export", false, "sidekick") end, "efiew send thread to sidekick")
   map("d", function() run_handler(bufnr, "delete", true) end, "efiew delete thread")
   map("g", function() run_handler(bufnr, "jump", false) end, "efiew jump to source")
   map("q", function() close(bufnr) end, "efiew close thread")

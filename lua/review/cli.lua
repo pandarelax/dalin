@@ -33,7 +33,7 @@ local SPECS = {
   },
   export = {
     repo = "str", ["storage-root"] = "str", session = "str", out = "str", path = "str",
-    json = "bool", md = "bool", all = "bool",
+    id = "str", ids = "str", json = "bool", md = "bool", prompt = "bool", all = "bool",
   },
 }
 local function absolute(path)
@@ -136,6 +136,15 @@ local function positive_int(value, flag)
   local number = tonumber(value)
   if not number or number ~= math.floor(number) or number < 1 then return nil, "--" .. flag .. " must be a positive integer", 2 end
   return number, nil, nil
+end
+local function id_list(raw, flag)
+  local ids = {}
+  for part in tostring(raw or ""):gmatch("[^,]+") do
+    local id = part:gsub("^%s+", ""):gsub("%s+$", "")
+    if id ~= "" then ids[#ids + 1] = id end
+  end
+  if #ids == 0 then return nil, "--" .. flag .. " requires at least one thread id", 2 end
+  return ids, nil, nil
 end
 local COMMANDS = {}
 function COMMANDS.sessions(argv)
@@ -252,18 +261,33 @@ end
 function COMMANDS.export(argv)
   local flags, err, code = parse("export", argv)
   if not flags then return nil, err, code end
-  if flags.json and flags.md then return usage_error("provide only one of --json or --md") end
+  local format_count = (flags.json and 1 or 0) + (flags.md and 1 or 0) + (flags.prompt and 1 or 0)
+  if format_count > 1 then return usage_error("provide only one of --json, --md, or --prompt") end
+  if flags.id and flags.ids then return usage_error("provide either --id or --ids, not both") end
+  local ids
+  local raw_id, raw_flag = flags.id, "id"
+  if flags.ids then raw_id, raw_flag = flags.ids, "ids" end
+  if raw_id then
+    local parsed, id_err, id_code = id_list(raw_id, raw_flag)
+    if not parsed then return nil, id_err, id_code end
+    ids = parsed
+  end
   local ctx, ctx_err = resolve_context(flags)
   if not ctx then return nil, ctx_err end
-  local format = flags.md and "md" or "json"
-  local opts = { resolution = flags.all and "all" or "open", path = flags.path, out = flags.out, format = format }
+  local format = flags.prompt and "prompt" or (flags.md and "md" or "json")
+  local resolution = flags.all and "all" or (not ids and "open" or nil)
+  local opts = {
+    resolution = resolution, path = flags.path, out = flags.out, format = format, ids = ids,
+  }
   local result, export_err = export.run(ctx.session, opts)
   if not result then return nil, export_err end
   if flags.out then
     local value = { out = flags.out, format = format, count = result.envelope.count }
     return { out = value.out, format = value.format, count = value.count, value = value }, nil, nil
   end
-  return { __raw = format == "md" and result.markdown or result.json }, nil, nil
+  local payload = format == "prompt" and result.prompt
+    or format == "md" and result.markdown or result.json
+  return { __raw = payload }, nil, nil
 end
 local function write_json(stream, value) stream:write(vim.json.encode(value) .. "\n"); stream:flush() end
 function M.main(argv)

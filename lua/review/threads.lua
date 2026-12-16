@@ -47,10 +47,23 @@ function M.latest_report(thread)
 end
 function M.list(session, filters)
   filters = filters or {}
-  local resolution = filters.resolution or "open"
+  local wanted
+  if filters.ids ~= nil then
+    wanted = {}
+    if vim.islist(filters.ids) then
+      for _, id in ipairs(filters.ids) do wanted[id] = true end
+    else
+      for id, enabled in pairs(filters.ids) do
+        if enabled then wanted[id] = true end
+      end
+    end
+  end
+  local resolution = filters.resolution
+  if resolution == nil then resolution = wanted ~= nil and "all" or "open" end
   local result = {}
   for _, thread in ipairs(session.threads or {}) do
     local keep = filters.include_deleted or not thread.deleted_at
+    if keep and wanted and not wanted[thread.id] then keep = false end
     if keep and resolution ~= "all" then
       local current_resolution = thread.resolution or "open"
       if current_resolution ~= resolution then keep = false end

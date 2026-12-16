@@ -24,7 +24,15 @@ local ACTIONS = {
   refresh  = { flags = {}, desc = "Re-resolve thread anchors against current files" },
   reviewed = { flags = {}, desc = "Toggle reviewed mark for current file" },
   toggle   = { flags = {}, desc = "Toggle preview, signs, or resolved visibility" },
-  export   = { flags = { json = "bool", md = "bool", out = "str", all = "bool", path = "str" }, desc = "Export feedback" },
+  export   = {
+    flags = {
+      prompt = "bool", json = "bool", md = "bool",
+      out = "str", all = "bool", path = "str",
+      current = "bool", select = "bool", id = "str", ids = "str",
+      to = "str",
+    },
+    desc = "Export feedback (single, selected, or all)",
+  },
   help     = { flags = {}, desc = "Show :Review commands" },
   pr       = { flags = { cached = "bool", remote = "str" }, desc = "Open a GitHub PR for review" },
   import   = { flags = {}, desc = "Import updates for the active PR session" },
@@ -34,6 +42,7 @@ local ALIASES = { disable = "stop", threads = "find" }
 local ENUMS = {
   type = { "issue", "question", "nitpick", "suggestion" },
   source = { "worktree", "index" },
+  to = { "clipboard", "sidekick" },
 }
 local TOGGLE_TARGETS = { "preview", "signs", "resolved" }
 

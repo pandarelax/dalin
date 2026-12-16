@@ -258,4 +258,80 @@ return {
       t.match(require("review.store").read_bytes(dir .. "/feedback.md"), "Review feedback")
     end,
   },
+  {
+    name = "list filters by ids, preserves order, and includes requested resolved threads",
+    run = function(t)
+      local s = session()
+      local first = threads.add(s, { anchor = anchor("a.lua", 1, 1, {}), body = "first" })
+      local second = threads.add(s, { anchor = anchor("b.lua", 2, 2, {}), body = "second" })
+      local third = threads.add(s, { anchor = anchor("c.lua", 3, 3, {}), body = "third" })
+      threads.set_resolution(s, first.id, "resolved")
+
+      local listed = threads.list(s, { ids = { second.id, first.id } })
+      local ids = vim.tbl_map(function(thread) return thread.id end, listed)
+      t.eq(ids, { first.id, second.id })
+      t.eq(#threads.list(s, { ids = { third.id } }), 1)
+      local lookup = threads.list(s, { ids = { [second.id] = true, [third.id] = false } })
+      t.eq(#lookup, 1)
+      t.eq(lookup[1].id, second.id)
+      local open_only = threads.list(s, { ids = { second.id, first.id }, resolution = "open" })
+      t.eq(#open_only, 1)
+      t.eq(open_only[1].id, second.id)
+    end,
+  },
+  {
+    name = "prompt export formats single/range/file anchors, authors, suggestions, and reports",
+    run = function(t)
+      local s = session()
+      local single = threads.add(s, {
+        anchor = anchor("src/a.lua", 10, 10, { "local x = 1" }),
+        body = "fix this",
+        type = "issue",
+        actor = { name = "alice", kind = "human" },
+      })
+      local range = threads.add(s, {
+        anchor = anchor("src/a.lua", 10, 12, { "line ten", "line eleven", "line twelve" }),
+        body = "range note",
+      })
+      local file = threads.add(s, {
+        anchor = anchor("src/b.lua", nil, nil, {}, true),
+        body = "file note",
+      })
+      local multi = threads.add(s, {
+        anchor = anchor("src/c.lua", 3, 3, {}),
+        body = "first comment",
+        actor = { name = "alice", kind = "human" },
+        suggestion = threads.make_suggestion({ "old line" }, { "new line" }),
+      })
+      threads.reply(s, multi.id, { body = "second comment", actor = { name = "bob", kind = "human" } })
+      threads.add_report(s, single.id, { state = "addressed", body = "done" })
+      threads.set_resolution(s, single.id, "resolved")
+
+      local single_prompt = export.to_prompt(export.build(s, { ids = { single.id } }))
+      t.match(single_prompt, "@src/a%.lua:10 %[issue%] %(id: " .. single.id .. "%) %[resolved%]")
+      t.match(single_prompt, "^@src/a%.lua:10")
+      t.falsy(single_prompt:find(":10%-10", 1, true), "single-line ranges have no -10")
+      t.match(single_prompt, "> local x = 1")
+      t.match(single_prompt, "fix this")
+      t.falsy(single_prompt:find("**alice**", 1, true), "single comment omits author")
+      t.match(single_prompt, "Report %(addressed%): done")
+
+      local range_prompt = export.to_prompt(export.build(s, { ids = { range.id } }))
+      t.match(range_prompt, "@src/a%.lua:10%-12")
+      local file_prompt = export.to_prompt(export.build(s, { ids = { file.id } }))
+      t.match(file_prompt, "@src/b%.lua %[issue%]")
+      t.falsy(file_prompt:find("%> ", 1, true), "file threads omit quoted snippet")
+
+      local multi_prompt = export.to_prompt(export.build(s, { ids = { multi.id } }))
+      t.match(multi_prompt, "%*%*alice%*%*: first comment")
+      t.match(multi_prompt, "%*%*bob%*%*: second comment")
+      t.match(multi_prompt, "```diff")
+      t.match(multi_prompt, "%- old line")
+      t.match(multi_prompt, "%+ new line")
+
+      local all_prompt = export.to_prompt(export.build(s, { resolution = "all" }))
+      t.truthy(all_prompt:find("\n\n@src/", 1, true), "threads separated by one blank line")
+      t.eq(export.to_prompt({ threads = {} }), "")
+    end,
+  },
 }

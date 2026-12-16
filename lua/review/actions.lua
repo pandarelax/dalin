@@ -151,6 +151,64 @@ local function apply_for_thread(ctx, thread)
   return result, nil
 end
 
+local function parse_id_list(raw)
+  local ids = {}
+  for part in tostring(raw or ""):gmatch("[^,]+") do
+    local id = part:gsub("^%s+", ""):gsub("%s+$", "")
+    if id ~= "" then ids[#ids + 1] = id end
+  end
+  if #ids == 0 then return nil, "--ids requires at least one thread id" end
+  return ids, nil
+end
+
+local function export_threads(ctx, session, opts)
+  opts = opts or {}
+  local format = opts.format
+  if not format and opts.out then
+    local ext = opts.out:lower():match("%.([^./]+)$")
+    format = ext == "json" and "json" or (ext == "md" or ext == "markdown") and "md"
+      or ext == "prompt" and "prompt" or nil
+  end
+  format = format or (ctx.config.export and ctx.config.export.format) or "prompt"
+  if format == "markdown" then format = "md" end
+  local target = opts.out and "file" or opts.to
+    or (ctx.config.export and ctx.config.export.target) or "clipboard"
+  if target ~= "file" and target ~= "clipboard" and target ~= "sidekick" then
+    return nil, "export target must be 'file', 'clipboard', or 'sidekick'"
+  end
+  local result, run_err = export.run(session, {
+    resolution = opts.resolution, path = opts.path, ids = opts.ids, format = format,
+  })
+  if not result then return nil, run_err end
+  local count = result.envelope.count or 0
+  if count == 0 then
+    notify("no matching threads to export")
+    return result, nil
+  end
+  local text
+  if format == "json" then text = result.json
+  elseif format == "md" then text = result.markdown
+  else text = result.prompt end
+  local used_target, deliver_err = export.deliver(text, { out = opts.out, target = target })
+  if not used_target then return nil, deliver_err end
+  local messages = {
+    file = ("exported %d thread(s) to %s"):format(count, tostring(opts.out)),
+    sidekick = ("sent %d thread(s) to sidekick"):format(count),
+    clipboard = ("copied %d thread(s) to clipboard"):format(count),
+  }
+  notify(messages[used_target] or messages.clipboard)
+  return { envelope = result.envelope, text = text, format = format, target = used_target, out = opts.out }, nil
+end
+
+local function export_items(ctx, selected, opts)
+  local ids = vim.tbl_map(function(item) return item.id or (item.thread and item.thread.id) end, selected or {})
+  if #ids == 0 then return nil, nil end
+  local fresh, read_err = load_session(ctx)
+  if not fresh then return nil, read_err end
+  opts = vim.tbl_extend("force", { format = ctx.config.export.format, ids = ids }, opts or {})
+  return export_threads(ctx, fresh, opts)
+end
+
 local function open_thread_ui(ctx, thread)
   local function mutation(thread_id, fn)
     local result, err = mutate_thread(ctx, thread_id, fn)
@@ -197,6 +255,13 @@ local function open_thread_ui(ctx, thread)
       return true, nil
     end,
     jump = function(th) return jump_to_thread(ctx, th) end,
+    export = function(th, target)
+      local fresh, read_err = load_session(ctx)
+      if not fresh then return nil, read_err end
+      return export_threads(ctx, fresh, {
+        ids = { th.id }, to = target, format = ctx.config.export.format,
+      })
+    end,
   }
   return require("review.ui.thread").open(thread, {
     handlers = ui_handlers,
@@ -551,7 +616,17 @@ handlers.find = function(cmd)
   end
   local items = {}
   for _, thread in ipairs(list) do items[#items + 1] = picker.format_thread_item(thread, ctx.repo_root) end
-  picker.select(items, { picker = ctx.config.ui.picker, title = "Review threads" }, function(item)
+  local function export_selected(selected, target)
+    local _, export_err = export_items(ctx, selected, { to = target })
+    if export_err then notify(export_err, vim.log.levels.ERROR) end
+  end
+  local key_actions = {
+    ["<c-y>"] = { desc = "efiew copy selected threads", fn = function(_, items) export_selected(items, "clipboard") end },
+    ["<a-a>"] = { desc = "efiew send selected threads to sidekick", fn = function(_, items) export_selected(items, "sidekick") end },
+  }
+  picker.select(items, {
+    picker = ctx.config.ui.picker, title = "Review threads", key_actions = key_actions,
+  }, function(item)
     if not item then return end
     local thread = item.thread
     jump_to_thread(ctx, thread)
@@ -733,18 +808,47 @@ handlers.export = function(cmd)
   if not ctx then return nil, err end
   local session, read_err = load_session(ctx)
   if not session then return nil, read_err end
-  local format = cmd.flags.md and "md" or "json"
-  local opts = {
-    resolution = cmd.flags.all and "all" or "open",
-    path = cmd.flags.path,
-    out = cmd.flags.out,
-    format = format,
-  }
-  local result, export_err = export.run(session, opts)
-  if not result then return nil, export_err end
-  if cmd.flags.out then notify("exported to " .. cmd.flags.out)
-  else notify(("exported %d threads"):format(result.envelope.count or 0)) end
-  return result, nil
+  local flags = cmd.flags
+  local format_count = (flags.prompt and 1 or 0) + (flags.md and 1 or 0) + (flags.json and 1 or 0)
+  if format_count > 1 then return nil, "provide only one of --prompt, --md, or --json" end
+  if flags.id and flags.ids then return nil, "provide either --id or --ids, not both" end
+  local scope_count = (flags.current and 1 or 0) + (flags.select and 1 or 0)
+    + (flags.id and 1 or 0) + (flags.ids and 1 or 0)
+  if scope_count > 1 then
+    return nil, "provide only one of --current, --select, --id, or --ids"
+  end
+  local format = flags.prompt and "prompt" or flags.md and "md" or flags.json and "json" or nil
+  if flags.id or flags.current then
+    return with_target_thread(ctx, cmd, function(thread)
+      return export_threads(ctx, session, { ids = { thread.id }, format = format, out = flags.out, to = flags.to })
+    end)
+  end
+  if flags.ids then
+    local ids, ids_err = parse_id_list(flags.ids)
+    if not ids then return nil, ids_err end
+    return export_threads(ctx, session, { ids = ids, format = format, out = flags.out, to = flags.to })
+  end
+  if flags.select then
+    local list = threads.list(session, {
+      resolution = flags.all and "all" or "open", path = flags.path,
+    })
+    if #list == 0 then
+      notify("no threads")
+      return { threads = {} }, nil
+    end
+    local items = vim.tbl_map(function(t) return picker.format_thread_item(t, ctx.repo_root) end, list)
+    local handle = picker.pick_many(items, { picker = ctx.config.ui.picker }, function(selected)
+      local _, export_err = export_items(ctx, selected, {
+        format = format, out = flags.out, to = flags.to,
+      })
+      if export_err then notify(export_err, vim.log.levels.ERROR) end
+    end)
+    return { items = items, bufnr = handle }, nil
+  end
+  return export_threads(ctx, session, {
+    resolution = flags.all and "all" or "open", path = flags.path,
+    format = format, out = flags.out, to = flags.to,
+  })
 end
 
 handlers.help = function()

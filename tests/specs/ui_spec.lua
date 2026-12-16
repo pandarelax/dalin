@@ -35,6 +35,59 @@ local function wait(pred, label)
   if not ok then error("timed out waiting for " .. (label or "condition")) end
 end
 
+local initial_cwd = vim.fn.getcwd()
+local default_notify = vim.notify
+local default_select = vim.ui.select
+
+local function reset_review_export_state()
+  local review = require("review")
+  pcall(review.stop)
+  package.loaded["snacks"] = nil
+  package.loaded["sidekick.cli"] = nil
+  if type(vim.notify) ~= "function" then vim.notify = default_notify end
+  if type(vim.ui.select) ~= "function" then vim.ui.select = default_select end
+  vim.fn.chdir(initial_cwd)
+  pcall(vim.cmd, "silent! %bwipeout!")
+  pcall(review.setup, {
+    storage = { root = nil },
+    ui = { signs = true, preview = "virtual_lines", picker = "native" },
+    actor = { name = "reviewer", kind = "human" },
+    export = { target = "clipboard", format = "prompt" },
+    context_lines = 3,
+    max_render_lines = 20000,
+  })
+end
+
+local function setup_export_fixture(t, opts)
+  reset_review_export_state()
+  local review = require("review")
+  local lines = {}
+  for i = 1, 10 do lines[i] = "line" .. i end
+  local repo = t.make_git_repo({
+    ["src/app.lua"] = table.concat(lines, "\n") .. "\n",
+    ["src/other.lua"] = "other1\nother2\nother3\n",
+  })
+  local cfg, setup_err = review.setup(opts or {})
+  if setup_err then error("setup failed: " .. tostring(setup_err)) end
+  vim.fn.chdir(repo.dir)
+  vim.cmd("edit " .. vim.fn.fnameescape(repo.path("src/app.lua")))
+  local app_buf = vim.api.nvim_get_current_buf()
+  local session, start_err = commands.dispatch("start")
+  if start_err then error("start failed: " .. tostring(start_err)) end
+  vim.api.nvim_win_set_cursor(0, { 2, 0 })
+  local _, first_err = commands.dispatch('comment --body "first comment"', { line1 = 2, line2 = 2 })
+  if first_err then error(first_err) end
+  vim.api.nvim_win_set_cursor(0, { 5, 0 })
+  local _, second_err = commands.dispatch('comment --body "second comment"', { line1 = 5, line2 = 6 })
+  if second_err then error(second_err) end
+  local st = review.state()
+  local stored = store.read_session(st.store_root, st.session_id)
+  return {
+    repo = repo, review = review, state = st, session = stored, app_buf = app_buf,
+    first = stored.threads[1], second = stored.threads[2], config = cfg,
+  }
+end
+
 return {
   {
     name = "full interactive local review loop",
@@ -327,6 +380,256 @@ return {
       t.eq(warnings, 1, "missing snacks warns once")
       vim.ui.select = original_select
       vim.notify = original_notify
+    end,
+  },
+  {
+    name = "export delivers prompt to clipboard with all, current, id, and ids scopes",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "native" },
+      })
+      vim.fn.setreg("+", "sentinel")
+      local result, err = commands.dispatch("export")
+      t.falsy(err)
+      t.eq(result.envelope.count, 2)
+      t.eq(result.target, "clipboard")
+      t.eq(result.format, "prompt")
+      local text = vim.fn.getreg("+")
+      t.eq(text, result.text)
+      t.match(text, "@src/app%.lua:2 %[issue%]")
+      t.match(text, "@src/app%.lua:5%-6 %[issue%]")
+      t.match(text, "first comment")
+      t.match(text, "second comment")
+      t.falsy(text:find("# Review feedback", 1, true))
+      t.falsy(text:find(":2%-2", 1, true))
+
+      vim.api.nvim_set_current_buf(fx.app_buf)
+      vim.api.nvim_win_set_cursor(0, { 5, 0 })
+      local current, current_err = commands.dispatch("export --current")
+      t.falsy(current_err)
+      t.eq(current.envelope.count, 1)
+      t.eq(current.envelope.threads[1].id, fx.second.id)
+      t.match(vim.fn.getreg("+"), "second comment")
+      t.falsy(vim.fn.getreg("+"):find("first comment", 1, true))
+
+      local single, single_err = commands.dispatch("export --id " .. fx.first.id)
+      t.falsy(single_err)
+      t.eq(single.envelope.count, 1)
+      t.eq(single.envelope.threads[1].id, fx.first.id)
+      t.match(vim.fn.getreg("+"), "first comment")
+      t.falsy(vim.fn.getreg("+"):find("second comment", 1, true))
+
+      local selected, selected_err = commands.dispatch(
+        "export --ids " .. fx.second.id .. "," .. fx.first.id
+      )
+      t.falsy(selected_err)
+      t.eq(selected.envelope.count, 2)
+      local ids = vim.tbl_map(function(thread) return thread.id end, selected.envelope.threads)
+      t.eq(ids, { fx.first.id, fx.second.id })
+
+      local _, resolve_err = commands.dispatch("resolve --id " .. fx.first.id)
+      t.falsy(resolve_err)
+      local open_only, open_err = commands.dispatch("export")
+      t.falsy(open_err)
+      t.eq(open_only.envelope.count, 1)
+      local all_export, all_err = commands.dispatch("export --all")
+      t.falsy(all_err)
+      t.eq(all_export.envelope.count, 2)
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "export to sidekick is lazy and zero matches never deliver",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "native" },
+      })
+      t.truthy(fx.first)
+      package.loaded["sidekick.cli"] = nil
+      local absent, absent_err = commands.dispatch("export --to sidekick")
+      t.falsy(absent)
+      t.truthy(absent_err)
+      t.match(absent_err, "sidekick")
+
+      local sent
+      package.loaded["sidekick.cli"] = { send = function(opts) sent = opts end }
+      local result, err = commands.dispatch("export --to sidekick --prompt")
+      t.falsy(err)
+      t.eq(result.target, "sidekick")
+      t.truthy(sent)
+      t.eq(sent.msg, result.text)
+      t.match(sent.msg, "first comment")
+      t.match(sent.msg, "second comment")
+
+      sent = nil
+      vim.fn.setreg("+", "keep")
+      local empty, empty_err = commands.dispatch("export --to sidekick --path missing.lua")
+      t.falsy(empty_err)
+      t.eq(empty.envelope.count, 0)
+      t.falsy(sent, "empty export must not call sidekick")
+      local empty_clip, clip_err = commands.dispatch("export --path missing.lua")
+      t.falsy(clip_err)
+      t.eq(empty_clip.envelope.count, 0)
+      t.eq(vim.fn.getreg("+"), "keep")
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "export select uses snacks multi-select and native checklist fallback",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "snacks" },
+      })
+      t.truthy(fx.first)
+      local captured_config, confirm_picker
+      package.loaded["snacks"] = {
+        picker = {
+          pick = function(config)
+            captured_config = config
+            local fake = { closed = false }
+            function fake:selected()
+              return { captured_config.items[2], captured_config.items[1] }
+            end
+            function fake:close() self.closed = true end
+            confirm_picker = fake
+            return fake
+          end,
+        },
+      }
+      vim.fn.setreg("+", "sentinel")
+      local result, err = commands.dispatch("export --select --prompt")
+      t.falsy(err)
+      t.truthy(result.bufnr)
+      t.truthy(captured_config)
+      t.match(captured_config.title, "Select threads")
+      captured_config.confirm(confirm_picker, nil)
+      t.eq(confirm_picker.closed, true)
+      local reg = vim.fn.getreg("+")
+      t.match(reg, "second comment")
+      t.match(reg, "first comment")
+      t.falsy(reg:find("sentinel", 1, true))
+
+      package.loaded["snacks"] = nil
+      local cfx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "native" },
+      })
+      t.truthy(cfx.first)
+      vim.fn.setreg("+", "sentinel")
+      local native_result, native_err = commands.dispatch("export --select --prompt")
+      t.falsy(native_err)
+      local sel_buf = native_result.bufnr
+      t.truthy(sel_buf)
+      t.truthy(vim.api.nvim_buf_is_valid(sel_buf))
+      t.eq(vim.b[sel_buf].efiew_select, true)
+      local lines = vim.api.nvim_buf_get_lines(sel_buf, 0, -1, false)
+      t.match(lines[1], "^%[ %] src/app%.lua:2")
+      t.match(lines[2], "^%[ %] src/app%.lua:5")
+      t.match(table.concat(lines, "\n"), "<Space> toggle · a all · n none · <CR> confirm · q cancel")
+      local sel_win = vim.api.nvim_get_current_win()
+      t.eq(vim.api.nvim_win_get_buf(sel_win), sel_buf)
+      vim.api.nvim_win_set_cursor(sel_win, { 2, 0 })
+      press("<Space>")
+      lines = vim.api.nvim_buf_get_lines(sel_buf, 0, -1, false)
+      t.match(lines[1], "^%[ %] src/app%.lua:2")
+      t.match(lines[2], "^%[x%] src/app%.lua:5")
+      press("<CR>")
+      t.falsy(vim.api.nvim_buf_is_valid(sel_buf))
+      reg = vim.fn.getreg("+")
+      t.match(reg, "second comment")
+      t.falsy(reg:find("first comment", 1, true))
+
+      vim.fn.setreg("+", "sentinel")
+      local fallback_result, fallback_err = commands.dispatch("export --select --prompt")
+      t.falsy(fallback_err)
+      local fallback_buf = fallback_result.bufnr
+      pcall(vim.api.nvim_win_set_cursor, 0, { 1, 0 })
+      press("<CR>")
+      t.falsy(vim.api.nvim_buf_is_valid(fallback_buf))
+      reg = vim.fn.getreg("+")
+      t.match(reg, "first comment")
+      t.falsy(reg:find("second comment", 1, true))
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "find key actions export multi-selected threads to clipboard and sidekick",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "snacks" },
+      })
+      t.truthy(fx.first)
+      local captured_config, fake_picker
+      package.loaded["snacks"] = {
+        picker = {
+          pick = function(config)
+            captured_config = config
+            fake_picker = { closed = false }
+            function fake_picker:selected() return { config.items[1], config.items[2] } end
+            function fake_picker:close() self.closed = true end
+            return fake_picker
+          end,
+        },
+      }
+      local find_result, find_err = commands.dispatch("find")
+      t.falsy(find_err)
+      t.truthy(find_result.items)
+      t.truthy(captured_config.win and captured_config.win.input and captured_config.win.input.keys)
+      local keys = captured_config.win.input.keys
+      t.truthy(keys["<c-y>"])
+      t.truthy(keys["<a-a>"])
+
+      local sent
+      package.loaded["sidekick.cli"] = { send = function(opts) sent = opts end }
+      vim.fn.setreg("+", "sentinel")
+      local copy_picker = {
+        closed = false,
+        selected = function() return { captured_config.items[1], captured_config.items[2] } end,
+      }
+      copy_picker.close = function(self) self.closed = true end
+      keys["<c-y>"](copy_picker)
+      t.eq(copy_picker.closed, true)
+      local reg = vim.fn.getreg("+")
+      t.match(reg, "first comment")
+      t.match(reg, "second comment")
+
+      local send_picker = {
+        closed = false,
+        selected = function() return { captured_config.items[1], captured_config.items[2] } end,
+      }
+      send_picker.close = function(self) self.closed = true end
+      keys["<a-a>"](send_picker)
+      t.eq(send_picker.closed, true)
+      t.truthy(sent)
+      t.match(sent.msg, "first comment")
+      t.match(sent.msg, "second comment")
+      reset_review_export_state()
+    end,
+  },
+  {
+    name = "thread split y copies and S sends single thread",
+    run = function(t)
+      local fx = setup_export_fixture(t, {
+        ui = { preview = "off", signs = false, picker = "native" },
+      })
+      local opened, open_err = commands.dispatch("thread --id " .. fx.first.id)
+      t.falsy(open_err)
+      local thread_buf, thread_win = opened.bufnr, opened.win
+      local text = table.concat(vim.api.nvim_buf_get_lines(thread_buf, 0, -1, false), "\n")
+      t.match(text, "y copy · S send")
+      vim.api.nvim_set_current_win(thread_win)
+      vim.fn.setreg("+", "sentinel")
+      press("y")
+      local reg = vim.fn.getreg("+")
+      t.match(reg, "first comment")
+      t.falsy(reg:find("second comment", 1, true))
+
+      local sent
+      package.loaded["sidekick.cli"] = { send = function(opts) sent = opts end }
+      press("S")
+      t.truthy(sent)
+      t.match(sent.msg, "first comment")
+      t.falsy(sent.msg:find("second comment", 1, true))
+      reset_review_export_state()
     end,
   },
 }
